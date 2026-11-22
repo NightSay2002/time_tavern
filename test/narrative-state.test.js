@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
 
 import {
   buildResetTimeTrackingProgress,
   mergeActiveRoleRuntimeState,
   mergeTimeTrackingProgress,
+  resolveForwardDayNumber,
   shouldAdvanceDayForEarlierTimePeriod
 } from "../src/narrative-state.js";
 
@@ -16,6 +18,12 @@ test("earlier time periods always move to the next day", () => {
   assert.equal(shouldAdvanceDayForEarlierTimePeriod("morning", "noon"), false);
   assert.equal(shouldAdvanceDayForEarlierTimePeriod("noon", "evening"), false);
   assert.equal(shouldAdvanceDayForEarlierTimePeriod("noon", "noon"), false);
+});
+
+test("explicit day numbers never move the story into the past", () => {
+  assert.equal(resolveForwardDayNumber(3, 2), 4);
+  assert.equal(resolveForwardDayNumber(3, 3), 3);
+  assert.equal(resolveForwardDayNumber(3, 8), 8);
 });
 
 const serverSource = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
@@ -35,6 +43,59 @@ function functionSource(name, nextName) {
   assert.notEqual(end, -1, `${nextName} should follow ${name}`);
   return serverSource.slice(start, end);
 }
+
+test("assistant time text recognizes Chinese ordinal day numbers", () => {
+  const scope = vm.createContext({
+    DEFAULT_TIME_TRACKING_CONFIG: {
+      connectorWords: ["來到", "已經", "現在", "到了", "變成", "已是"],
+      noChangeWords: ["等到", "等一下", "的時候"]
+    },
+    TIME_TRACKING_CONNECTOR_PROXIMITY_CHARS: 5,
+    normalizeTimeMatchText: (value = "") => String(value),
+    safeText: (value = "") => String(value ?? "")
+  });
+  const parserSource = serverSource.slice(
+    serverSource.indexOf("function findTimeTrackingWordOccurrences"),
+    serverSource.indexOf("function findNextDayIncrement")
+  );
+  vm.runInContext(parserSource, scope);
+
+  const examples = [
+    ["轉眼間，時間來到了第三天——週二傍晚六點半。", 3],
+    ["時間來到第二十一天。", 21],
+    ["時間來到第一百零一天。", 101],
+    ["時間來到第兩千零二十天。", 2020]
+  ];
+  for (const [content, expected] of examples) {
+    scope.content = content;
+    assert.equal(vm.runInContext("findExplicitDayNumber(content)", scope), expected);
+  }
+});
+
+test("relative Chinese day counts remain additive", () => {
+  const scope = vm.createContext({
+    DEFAULT_TIME_TRACKING_CONFIG: {
+      connectorWords: ["來到", "已經", "現在", "到了", "變成", "已是"],
+      noChangeWords: ["等到", "等一下", "的時候"]
+    },
+    TIME_TRACKING_CONNECTOR_PROXIMITY_CHARS: 5,
+    normalizeTimeMatchText: (value = "") => String(value),
+    safeText: (value = "") => String(value ?? "")
+  });
+  const parserSource = serverSource.slice(
+    serverSource.indexOf("function findTimeTrackingWordOccurrences"),
+    serverSource.indexOf("function findNextDayIncrement")
+  );
+  vm.runInContext(parserSource, scope);
+
+  const increment = vm.runInContext(
+    'findDayAfterIncrement("時間來到了三天後。")',
+    scope
+  );
+
+  assert.equal(increment, 3);
+  assert.equal(3 + increment, 6);
+});
 
 test("replaying an older turn restores time progress but keeps current time settings", () => {
   const current = {

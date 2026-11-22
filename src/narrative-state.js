@@ -16,6 +16,12 @@ export function shouldAdvanceDayForEarlierTimePeriod(currentPeriod = "", nextPer
     nextOrder < currentOrder;
 }
 
+export function resolveForwardDayNumber(currentDayNumber = 1, requestedDayNumber = 1) {
+  const current = Math.max(1, Math.floor(Number(currentDayNumber) || 1));
+  const requested = Math.max(1, Math.floor(Number(requestedDayNumber) || 1));
+  return requested < current ? current + 1 : requested;
+}
+
 export function mergeTimeTrackingProgress(current = {}, historical = {}, updatedAt = "") {
   if (!isObject(historical)) {
     return { ...current };

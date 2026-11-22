@@ -124,6 +124,7 @@ import {
   buildResetTimeTrackingProgress,
   mergeActiveRoleRuntimeState,
   mergeTimeTrackingProgress,
+  resolveForwardDayNumber,
   shouldAdvanceDayForEarlierTimePeriod
 } from "./narrative-state.js";
 import {
@@ -6606,12 +6607,16 @@ function shouldApplyTimeTrackingRange(text = "", range = null, config = DEFAULT_
 }
 
 function parseChineseSmallNumber(value = "") {
-  const raw = safeText(value).replace(/[兩两]/g, "二");
+  const raw = safeText(value)
+    .replace(/[兩两]/gu, "二")
+    .replace(/[〇○Ｏ]/gu, "零")
+    .replace(/\s+/gu, "");
   if (!raw) {
     return null;
   }
   if (/^\d+$/u.test(raw)) {
-    return Math.max(0, Math.floor(Number(raw)));
+    const parsed = Math.floor(Number(raw));
+    return parsed >= 0 && parsed <= 9999 ? parsed : null;
   }
   const digits = {
     零: 0,
@@ -6625,22 +6630,32 @@ function parseChineseSmallNumber(value = "") {
     八: 8,
     九: 9
   };
-  if (Object.prototype.hasOwnProperty.call(digits, raw)) {
-    return digits[raw];
+  if (/^[零一二三四五六七八九]+$/u.test(raw)) {
+    const parsed = Number([...raw].map((char) => digits[char]).join(""));
+    return Number.isFinite(parsed) && parsed <= 9999 ? parsed : null;
   }
-  const hundredParts = raw.split("百");
-  if (hundredParts.length === 2) {
-    const hundreds = hundredParts[0] ? parseChineseSmallNumber(hundredParts[0]) : 1;
-    const rest = hundredParts[1] ? parseChineseSmallNumber(hundredParts[1]) : 0;
-    return hundreds * 100 + rest;
+  if (!/^[零一二三四五六七八九十百千]+$/u.test(raw)) {
+    return null;
   }
-  const tenParts = raw.split("十");
-  if (tenParts.length === 2) {
-    const tens = tenParts[0] ? parseChineseSmallNumber(tenParts[0]) : 1;
-    const ones = tenParts[1] ? parseChineseSmallNumber(tenParts[1]) : 0;
-    return tens * 10 + ones;
+  const units = { 十: 10, 百: 100, 千: 1000 };
+  let total = 0;
+  let pendingDigit = null;
+  let previousUnit = 10000;
+  for (const char of raw) {
+    if (Object.prototype.hasOwnProperty.call(digits, char)) {
+      pendingDigit = digits[char];
+      continue;
+    }
+    const unit = units[char];
+    if (!unit || unit >= previousUnit) {
+      return null;
+    }
+    total += (pendingDigit ?? 1) * unit;
+    pendingDigit = null;
+    previousUnit = unit;
   }
-  return null;
+  const parsed = total + (pendingDigit ?? 0);
+  return parsed >= 0 && parsed <= 9999 ? parsed : null;
 }
 
 function parseChineseDigitYear(value = "") {
@@ -6690,10 +6705,10 @@ function findExplicitYear(text = "", config = DEFAULT_TIME_TRACKING_CONFIG, opti
 
 function findExplicitDayNumber(text = "", config = DEFAULT_TIME_TRACKING_CONFIG, options = {}) {
   const normalizedText = normalizeTimeMatchText(text);
-  const matches = [...normalizedText.matchAll(/第\s*(\d{1,4})\s*天/gu)];
+  const matches = [...normalizedText.matchAll(/第\s*(\d{1,4}|[零一二三四五六七八九十百千兩两〇○Ｏ]+)\s*天/gu)];
   const candidates = matches
     .map((match) => {
-      const dayNumber = Math.floor(Number(match[1]));
+      const dayNumber = parseChineseSmallNumber(match[1]);
       const range = {
         start: match.index,
         end: match.index + match[0].length
@@ -6711,7 +6726,7 @@ function findExplicitDayNumber(text = "", config = DEFAULT_TIME_TRACKING_CONFIG,
 
 function findDayAfterIncrement(text = "", config = DEFAULT_TIME_TRACKING_CONFIG, options = {}) {
   const normalizedText = normalizeTimeMatchText(text);
-  const matches = [...normalizedText.matchAll(/([0-9]+|[一二三四五六七八九十百兩两]+)\s*天\s*[後后]/gu)];
+  const matches = [...normalizedText.matchAll(/([0-9]+|[零一二三四五六七八九十百千兩两〇○Ｏ]+)\s*天\s*[後后]/gu)];
   const values = matches
     .filter((match) => shouldApplyTimeTrackingRange(normalizedText, {
       start: match.index,
@@ -6804,15 +6819,14 @@ function advanceTimeTrackingDays(timeTracking, days = 1) {
 
 function setTimeTrackingDayNumber(timeTracking, dayNumber) {
   const normalized = normalizeTimeTrackingState(timeTracking);
-  const nextDayNumber = Math.max(1, Math.floor(Number(dayNumber) || 1));
+  const nextDayNumber = resolveForwardDayNumber(normalized.currentDayNumber, dayNumber);
   const dayDelta = nextDayNumber - normalized.currentDayNumber;
-  const nextDate = dayDelta >= 0
-    ? addDaysToMonthDate(normalized.currentYear, normalized.currentMonth, normalized.currentDate, dayDelta)
-    : {
-        year: normalized.currentYear,
-        month: normalized.currentMonth,
-        date: normalized.currentDate
-      };
+  const nextDate = addDaysToMonthDate(
+    normalized.currentYear,
+    normalized.currentMonth,
+    normalized.currentDate,
+    dayDelta
+  );
   return {
     ...normalized,
     currentDayNumber: nextDayNumber,
