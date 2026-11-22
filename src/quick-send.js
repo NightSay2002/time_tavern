@@ -12,6 +12,12 @@ export const QUICK_SEND_TEMPLATES = [
     suffix: "}}"
   },
   {
+    id: "keep_world",
+    label: "{{保持世界}}",
+    prefix: "{{保持世界",
+    suffix: "}}"
+  },
+  {
     id: "after_cleaning",
     label: "{{進行清潔後}}",
     prefix: "{{進行清潔後",

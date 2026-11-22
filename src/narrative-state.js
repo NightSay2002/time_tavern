@@ -2,6 +2,20 @@ function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const TIME_PERIOD_ORDER = {
+  morning: 0,
+  noon: 1,
+  evening: 2
+};
+
+export function shouldAdvanceDayForEarlierTimePeriod(currentPeriod = "", nextPeriod = "") {
+  const currentOrder = TIME_PERIOD_ORDER[currentPeriod];
+  const nextOrder = TIME_PERIOD_ORDER[nextPeriod];
+  return Number.isInteger(currentOrder) &&
+    Number.isInteger(nextOrder) &&
+    nextOrder < currentOrder;
+}
+
 export function mergeTimeTrackingProgress(current = {}, historical = {}, updatedAt = "") {
   if (!isObject(historical)) {
     return { ...current };

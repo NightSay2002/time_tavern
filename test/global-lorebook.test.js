@@ -44,7 +44,13 @@ test("global lorebooks share role-card trigger rules but stay out of assistant m
   assert.match(renderedEntriesSource, /\.\.\.globalEntries/u);
   assert.match(triggeredSource, /getRenderedRoleCardLorebookEntries/u);
   assert.match(permanentSource, /getRenderedRoleCardLorebookEntries/u);
+  assert.match(triggeredSource, /hasKeepWorldDirective/u);
+  assert.match(permanentSource, /hasKeepWorldDirective/u);
   assert.match(attachSource, /hasActiveAssistantTarget\(currentState\)[\s\S]*?return message/u);
+  assert.match(attachSource, /lorebookTriggerNotice/u);
+  assert.match(attachSource, /lorebookKeepReminder/u);
+  assert.match(serverSource, /【!! 世界書觸發了 \$\{normalized\.join\("、"\)\}】/u);
+  assert.match(serverSource, /如果不想觸發世界書/u);
 });
 
 test("global lorebooks persist with cards and remain outside conversation saves", () => {
@@ -76,7 +82,8 @@ test("lorebook content never chains to global or card entries through prepared i
     getLorebookEntryIdentity: entry => entry.id,
     isPermanentLorebookEntry: entry => Boolean(entry.permanent),
     splitLorebookKeywords: keywords => keywords || [],
-    passesLorebookProbability: entry => entry.probability !== 0
+    passesLorebookProbability: entry => entry.probability !== 0,
+    hasKeepWorldDirective: text => String(text || "").includes("保持世界")
   });
   for (const [name, next] of [["getLorebookContextSource", "getLorebookEntryIdentity"], ["doesLorebookKeywordGroupMatch", "doesLorebookEntryMatchSource"], ["doesLorebookEntryMatchSource", "isPermanentLorebookEntry"], ["resolveTriggeredLorebookEntries", "getPermanentRoleCardLorebookEntries"]]) {
     vm.runInContext(functionSource(name, next), scope);
@@ -102,6 +109,8 @@ test("lorebook content never chains to global or card entries through prepared i
   assert.deepEqual(ids(), ["card:b"]);
   current.conversation.at(-2).content = "gamma";
   assert.deepEqual(ids(), ["card:b", "global:c"]);
+  current.conversation.at(-1).content = "{{保持世界}}\nalpha beta gamma";
+  assert.deepEqual(ids(), []);
 });
 
 test("copying card lorebooks only appends new names and persists independent entries", { timeout: 30000 }, async t => {

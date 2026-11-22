@@ -37,6 +37,9 @@ function createWorkflowDeps(events = []) {
     updateTimeTrackingFromMessage: (state) => {
       events.push({ type: "update-user-time", period: state.timeTracking.currentPeriod });
     },
+    formatTimeTrackingTransitionNotice: (before, after) => before?.currentPeriod !== after?.currentPeriod
+      ? `已從${before.currentPeriod}跳到${after.currentPeriod}`
+      : "",
     resolveRuntimeUserName: () => "tester",
     attachTriggeredLorebooksToUserMessage: (_message, state) => {
       events.push({ type: "prepare-model", period: state.timeTracking.currentPeriod });
@@ -106,12 +109,14 @@ test("applies a pending time transition before generating the current reply", as
     ]
   );
   assert.equal(result.assistantMessage.autoTimeWarning, "即將切換時間");
+  assert.equal(result.userMessage.timeTransitionNotice, "已從morning跳到noon");
+  assert.equal(result.assistantMessage.timeTransitionNotice, "已從morning跳到noon");
 });
 
 test("keeps the current time when the current user turn contains the keep directive", async () => {
   const events = [];
   const state = createPendingState();
-  await runConversationTurnWorkflow(createWorkflowDeps(events), {
+  const result = await runConversationTurnWorkflow(createWorkflowDeps(events), {
     state,
     content: "{保持時間}",
     source: "web",
@@ -122,6 +127,28 @@ test("keeps the current time when the current user turn contains the keep direct
   assert.equal(state.timeTracking.pendingTransition, null);
   assert.equal(state.timeTracking.autoPeriod.turnsSinceChange, 0);
   assert.equal(events.find((event) => event.type === "generate")?.period, "morning");
+  assert.equal(result.userMessage.timeTransitionNotice, undefined);
+  assert.equal(result.assistantMessage.timeTransitionNotice, "");
+});
+
+test("assistant conversations do not create time transition notices", async () => {
+  const events = [];
+  const state = {
+    activeAssistantMode: "assistant_custom_1",
+    timeTracking: {
+      currentPeriod: "noon",
+      autoPeriod: { turnsSinceChange: 0 },
+      pendingTransition: null
+    }
+  };
+  const result = await runConversationTurnWorkflow(createWorkflowDeps(events), {
+    state,
+    content: "繼續對話",
+    source: "web"
+  });
+
+  assert.equal(result.userMessage.timeTransitionNotice, undefined);
+  assert.equal(result.assistantMessage.timeTransitionNotice, "");
 });
 
 test("a user period-advance word moves one period before generation", async () => {
@@ -139,7 +166,7 @@ test("a user period-advance word moves one period before generation", async () =
     return true;
   };
 
-  await runConversationTurnWorkflow(deps, {
+  const result = await runConversationTurnWorkflow(deps, {
     state,
     content: "時間流逝",
     source: "web"
@@ -150,6 +177,30 @@ test("a user period-advance word moves one period before generation", async () =
   assert.equal(events.some((event) => event.type === "resolve"), false);
   assert.equal(events.some((event) => event.type === "update-user-time"), false);
   assert.equal(events.find((event) => event.type === "generate")?.period, "noon");
+  assert.equal(result.assistantMessage.timeTransitionNotice, "已從morning跳到noon");
+});
+
+test("copies lorebook head and tail notices onto the assistant message", async () => {
+  const events = [];
+  const state = createPendingState();
+  const deps = createWorkflowDeps(events);
+  deps.attachTriggeredLorebooksToUserMessage = (message) => {
+    message.lorebookTriggerNotice = "【!! 世界書觸發了 校園、雨天】";
+    message.lorebookKeepReminder = "如果不想觸發世界書，請在下一次對話中加入 {{保持世界}}";
+  };
+
+  const result = await runConversationTurnWorkflow(deps, {
+    state,
+    content: "觸發世界書",
+    source: "web",
+    keepWorldDirective: false
+  });
+
+  assert.equal(result.assistantMessage.lorebookTriggerNotice, "【!! 世界書觸發了 校園、雨天】");
+  assert.equal(
+    result.assistantMessage.lorebookKeepReminder,
+    "如果不想觸發世界書，請在下一次對話中加入 {{保持世界}}"
+  );
 });
 
 test("saves an image-only turn without creating or post-processing an assistant message", async () => {

@@ -1601,6 +1601,38 @@ dialog.session-picker-dialog {
   text-align: center;
 }
 
+.time-transition-notice {
+  overflow-wrap: anywhere;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(89, 208, 255, 0.46);
+  border-radius: 10px;
+  background: rgba(10, 35, 48, 0.66);
+  color: #c9f2ff;
+  font-size: 18px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.lorebook-trigger-notice {
+  overflow-wrap: anywhere;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(89, 229, 174, 0.46);
+  border-radius: 10px;
+  background: rgba(10, 46, 34, 0.66);
+  color: #c9ffe9;
+  font-size: 18px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.lorebook-keep-reminder {
+  border-color: rgba(89, 229, 174, 0.38);
+  background: rgba(13, 43, 33, 0.62);
+  color: #d8ffed;
+}
+
 .message {
   position: relative;
 }

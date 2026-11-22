@@ -5,12 +5,28 @@ import test from "node:test";
 import {
   buildResetTimeTrackingProgress,
   mergeActiveRoleRuntimeState,
-  mergeTimeTrackingProgress
+  mergeTimeTrackingProgress,
+  shouldAdvanceDayForEarlierTimePeriod
 } from "../src/narrative-state.js";
+
+test("earlier time periods always move to the next day", () => {
+  assert.equal(shouldAdvanceDayForEarlierTimePeriod("noon", "morning"), true);
+  assert.equal(shouldAdvanceDayForEarlierTimePeriod("evening", "morning"), true);
+  assert.equal(shouldAdvanceDayForEarlierTimePeriod("evening", "noon"), true);
+  assert.equal(shouldAdvanceDayForEarlierTimePeriod("morning", "noon"), false);
+  assert.equal(shouldAdvanceDayForEarlierTimePeriod("noon", "evening"), false);
+  assert.equal(shouldAdvanceDayForEarlierTimePeriod("noon", "noon"), false);
+});
 
 const serverSource = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
 const webSource = fs.readFileSync(new URL("../src/public/app.js", import.meta.url), "utf8");
 const webHtml = fs.readFileSync(new URL("../src/public/index.html", import.meta.url), "utf8");
+
+test("chat notices use the configured model and time wording", () => {
+  assert.match(serverSource, /【─=≡Σ\(\(\( つ•ω•\)つ模型內容已更新】/u);
+  assert.match(webSource, /【─=≡Σ\(\(\( つ•ω•\)つ模型內容已更新】/u);
+  assert.match(serverSource, /【已從\$\{previousPeriod\}跳到\$\{currentPeriod\}了 -ω-\)b】/u);
+});
 
 function functionSource(name, nextName) {
   const start = serverSource.indexOf(`function ${name}(`);

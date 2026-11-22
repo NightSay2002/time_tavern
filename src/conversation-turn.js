@@ -51,6 +51,9 @@ function buildAssistantExtra({
   reasoningContent,
   compressionNotice,
   autoTimeWarning,
+  timeTransitionNotice,
+  lorebookTriggerNotice,
+  lorebookKeepReminder,
   generationWarning,
   stateAfterTurnSnapshot
 }) {
@@ -60,6 +63,9 @@ function buildAssistantExtra({
     ...(reasoningContent ? { reasoningContent } : {}),
     compressionNotice: Boolean(compressionNotice),
     autoTimeWarning: safeText(autoTimeWarning),
+    timeTransitionNotice: safeText(timeTransitionNotice),
+    lorebookTriggerNotice: safeText(lorebookTriggerNotice),
+    lorebookKeepReminder: safeText(lorebookKeepReminder),
     ...(generationWarning ? { generationWarning: safeText(generationWarning) } : {}),
     stateAfterTurnSnapshot
   };
@@ -121,6 +127,7 @@ export async function runConversationTurnWorkflow(deps = {}, input = {}) {
         assistantOutputFeedbackPrompt: pendingAssistantFeedback?.promptPrefix || "",
         assistantOutputFeedbackFromMessageId: pendingAssistantFeedback?.assistantMessage?.id || "",
         keepTimeDirective: Boolean(input.keepTimeDirective),
+        keepWorldDirective: Boolean(input.keepWorldDirective),
         stateBeforeTurnSnapshot
       }
     });
@@ -133,9 +140,18 @@ export async function runConversationTurnWorkflow(deps = {}, input = {}) {
     deps.resolvePendingTimeTrackingBeforeUserTurn?.(currentState, storedUserContent);
     deps.updateTimeTrackingFromMessage?.(currentState, userMessage);
   }
+  let timeTransitionNotice = safeText(deps.formatTimeTrackingTransitionNotice?.(
+    stateBeforeTurnSnapshot?.timeTracking,
+    currentState?.timeTracking
+  ));
+  if (timeTransitionNotice) {
+    userMessage.timeTransitionNotice = timeTransitionNotice;
+  }
 
   const runtimeUserName = requireDependency(deps, "resolveRuntimeUserName")(currentState, turnExtra, input);
   deps.attachTriggeredLorebooksToUserMessage?.(userMessage, currentState, runtimeUserName);
+  let lorebookTriggerNotice = safeText(userMessage.lorebookTriggerNotice || userMessage.extra?.lorebookTriggerNotice);
+  let lorebookKeepReminder = safeText(userMessage.lorebookKeepReminder || userMessage.extra?.lorebookKeepReminder);
 
   let generation;
   try {
@@ -175,6 +191,12 @@ export async function runConversationTurnWorkflow(deps = {}, input = {}) {
   const excludeAssistantFromModel = Boolean(generation?.excludeFromModel);
 
   if (excludeAssistantFromModel) {
+    timeTransitionNotice = "";
+    lorebookTriggerNotice = "";
+    lorebookKeepReminder = "";
+    delete userMessage.timeTransitionNotice;
+    delete userMessage.lorebookTriggerNotice;
+    delete userMessage.lorebookKeepReminder;
     deps.rollbackFailedTurn?.(currentState, {
       userMessage,
       stateBeforeTurnSnapshot,
@@ -247,6 +269,9 @@ export async function runConversationTurnWorkflow(deps = {}, input = {}) {
       reasoningContent: fullReasoning,
       compressionNotice: generation?.compressionNotice,
       autoTimeWarning: timeTrackingUpdate.autoTimeWarning,
+      timeTransitionNotice,
+      lorebookTriggerNotice,
+      lorebookKeepReminder,
       generationWarning,
       stateAfterTurnSnapshot
     })

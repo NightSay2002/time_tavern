@@ -335,6 +335,14 @@ const CHAT_COMMAND_MENU_ITEMS = [
     insert: "{{保持時間}}"
   },
   {
+    id: "quick-keep-world",
+    command: "{{保持世界}}",
+    title: "保持世界",
+    description: "填入本回合停用所有世界書的快捷指令，不會立即送出。",
+    hint: "填入",
+    insert: "{{保持世界}}"
+  },
+  {
     id: "quick-next-scene",
     command: "｛推進劇情到下一個場景｝",
     title: "推進劇情到下一個場景",
@@ -5852,11 +5860,33 @@ function renderMessages(state, options = {}) {
     const fullContentBody = document.createElement("div");
     fullContentBody.className = "markdown-body";
     renderMessageText(message, content, fullContentBody);
+    const timeTransitionNotice = typeof message.timeTransitionNotice === "string"
+      ? message.timeTransitionNotice.trim()
+      : typeof message.extra?.timeTransitionNotice === "string"
+        ? message.extra.timeTransitionNotice.trim()
+        : "";
+    const lorebookTriggerNotice = typeof message.lorebookTriggerNotice === "string"
+      ? message.lorebookTriggerNotice.trim()
+      : typeof message.extra?.lorebookTriggerNotice === "string"
+        ? message.extra.lorebookTriggerNotice.trim()
+        : "";
     if (message.role === "assistant" && (message.compressionNotice || message.extra?.compressionNotice)) {
       const compressionNotice = document.createElement("div");
       compressionNotice.className = "compression-notice";
-      compressionNotice.textContent = "【( •̀ ω •́ )✧模型內容已更新】";
+      compressionNotice.textContent = "【─=≡Σ((( つ•ω•)つ模型內容已更新】";
       content.appendChild(compressionNotice);
+    }
+    if (message.role === "assistant" && timeTransitionNotice) {
+      const transitionNotice = document.createElement("div");
+      transitionNotice.className = "time-transition-notice";
+      transitionNotice.textContent = getUiLanguageText(timeTransitionNotice);
+      content.appendChild(transitionNotice);
+    }
+    if (message.role === "assistant" && lorebookTriggerNotice) {
+      const lorebookNotice = document.createElement("div");
+      lorebookNotice.className = "lorebook-trigger-notice";
+      lorebookNotice.textContent = getUiLanguageText(lorebookTriggerNotice);
+      content.appendChild(lorebookNotice);
     }
     content.appendChild(fullContentBody);
     const generationWarning = String(message.generationWarning || message.extra?.generationWarning || "").trim();
@@ -5876,6 +5906,17 @@ function renderMessages(state, options = {}) {
       timeWarningNotice.className = "auto-time-warning-notice";
       timeWarningNotice.textContent = getUiLanguageText(autoTimeWarning);
       content.appendChild(timeWarningNotice);
+    }
+    const lorebookKeepReminder = typeof message.lorebookKeepReminder === "string"
+      ? message.lorebookKeepReminder.trim()
+      : typeof message.extra?.lorebookKeepReminder === "string"
+        ? message.extra.lorebookKeepReminder.trim()
+        : "";
+    if (message.role === "assistant" && lorebookKeepReminder) {
+      const lorebookReminder = document.createElement("div");
+      lorebookReminder.className = "auto-time-warning-notice lorebook-keep-reminder";
+      lorebookReminder.textContent = getUiLanguageText(lorebookKeepReminder);
+      content.appendChild(lorebookReminder);
     }
     const imageAttachments = getMessageImageAttachments(message);
     if (imageAttachments.length > 0) {

@@ -70,7 +70,7 @@ test("quick-send choice labels use consistent braces without changing sent conte
   const scope = vm.createContext({ QUICK_SEND_TEMPLATES });
   const choices = vm.runInContext(`(${block.replace(/^choices:\s*/u, "")})`, scope);
   assert.deepEqual(Array.from(choices, choice => choice.name), [
-    "{{保持時間}}", "{{進行清潔後}}", "{推進劇情到下一個場景}", "{時間流逝——}", "{繼續}"
+    "{{保持時間}}", "{{保持世界}}", "{{進行清潔後}}", "{推進劇情到下一個場景}", "{時間流逝——}", "{繼續}"
   ]);
   for (const choice of choices) {
     assert.equal(buildQuickSendContent(choice.value).content,

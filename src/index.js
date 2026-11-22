@@ -75,7 +75,12 @@ import {
   getDiscordUserInstallAuthorization,
   verifyDiscordWebhookSignature
 } from "./discord-onboarding.js";
-import { hasKeepTimeDirective, stripKeepTimeDirective } from "./keep-time.js";
+import {
+  hasKeepTimeDirective,
+  hasKeepWorldDirective,
+  stripKeepTimeDirective,
+  stripKeepWorldDirective
+} from "./keep-time.js";
 import { buildQuickSendContent, QUICK_SEND_TEMPLATES } from "./quick-send.js";
 import {
   shouldSyncPromptImageActionAvailability,
@@ -118,7 +123,8 @@ import { syncEnvironmentBackup } from "./environment-backup.js";
 import {
   buildResetTimeTrackingProgress,
   mergeActiveRoleRuntimeState,
-  mergeTimeTrackingProgress
+  mergeTimeTrackingProgress,
+  shouldAdvanceDayForEarlierTimePeriod
 } from "./narrative-state.js";
 import {
   localizeChatApiMessages,
@@ -908,7 +914,7 @@ let characterCardCreationAssistantPrompt =
   readStoredAssistantPrompt() ||
   "你是角色卡建立助手，請直接輸出正式正文。";
 
-const COMPRESSION_USER_NOTICE_TEXT = "【( •̀ ω •́ )✧模型內容已更新】";
+const COMPRESSION_USER_NOTICE_TEXT = "【─=≡Σ((( つ•ω•)つ模型內容已更新】";
 let contextCompressionPrompt =
   readStoredContextCompressionPrompt() ||
   "你是長篇角色互動的上下文壓縮器。請輸出可供後續正文模型承接的精簡上下文。";
@@ -3711,7 +3717,8 @@ function normalizeConversationForClient(conversation = [], options = {}) {
     const normalizedMessage = message?.role === "assistant"
       ? {
           ...message,
-          content: finalizeAssistantOutputContent(message.content, { language }).content
+          content: finalizeAssistantOutputContent(message.content, { language }).content,
+          autoTimeWarning: getAssistantAutoTimeWarning(message)
         }
       : message;
     if (preserveInternalState || !normalizedMessage || typeof normalizedMessage !== "object") {
@@ -6337,6 +6344,9 @@ function resolveTriggeredLorebookEntries(state, activeRoleCard, runtimeUserName 
   if (!activeCard?.id) {
     return [];
   }
+  if (hasKeepWorldDirective(getLatestUserMessage(state)?.content)) {
+    return [];
+  }
   const resolvedUserName = resolveUserDisplayName(state?.userProfile, runtimeUserName);
   const lorebooks = getRenderedRoleCardLorebookEntries(state, activeCard, resolvedUserName);
   if (lorebooks.length === 0) {
@@ -6368,6 +6378,9 @@ function resolveTriggeredLorebookEntries(state, activeRoleCard, runtimeUserName 
 
 function getPermanentRoleCardLorebookEntries(state, activeRoleCard, runtimeUserName = "", purpose = "reasoner") {
   if (purpose !== "reasoner") {
+    return [];
+  }
+  if (hasKeepWorldDirective(getLatestUserMessage(state)?.content)) {
     return [];
   }
   const activeCard = activeRoleCard || getActiveRoleCard(state);
@@ -6405,6 +6418,31 @@ function formatLorebookEntriesForPrompt(entries = []) {
     "【觸發世界書 Lorebooks】",
     normalized.map((entry, index) => `${index + 1}. ${entry.key}\n${entry.content}`).join("\n\n")
   ].join("\n");
+}
+
+function getAppliedLorebookEntryNames(entries = []) {
+  const seen = new Set();
+  return (Array.isArray(entries) ? entries : [])
+    .map((entry) => safeText(entry?.key) || "未命名世界書")
+    .filter((name) => {
+      const identity = normalizeChineseTextForMatch(name);
+      if (!identity || seen.has(identity)) {
+        return false;
+      }
+      seen.add(identity);
+      return true;
+    });
+}
+
+function formatLorebookTriggerNotice(names = []) {
+  const normalized = Array.isArray(names) ? names.map((name) => safeText(name)).filter(Boolean) : [];
+  return normalized.length > 0 ? `【!! 世界書觸發了 ${normalized.join("、")}】` : "";
+}
+
+function formatLorebookKeepReminder(names = []) {
+  return Array.isArray(names) && names.length > 0
+    ? "如果不想觸發世界書，請在下一次對話中加入 {{保持世界}}"
+    : "";
 }
 
 function formatRoleCardForPrompt(roleCard, options = {}) {
@@ -6809,6 +6847,39 @@ function formatTimeTrackingPoint(timeTracking = {}) {
   return `第${normalized.currentDayNumber}天${periodLabel}${normalized.currentYear}年${normalized.currentMonth}月${normalized.currentDate}日`;
 }
 
+function formatAppliedTimeTransitionNotice(before = {}, after = {}) {
+  if (!before || typeof before !== "object" || !before.currentPeriod ||
+      !after || typeof after !== "object" || !after.currentPeriod) {
+    return "";
+  }
+  const previous = normalizeTimeTrackingState(before);
+  const current = normalizeTimeTrackingState(after);
+  if (!previous.enabled || !current.enabled) {
+    return "";
+  }
+  const changedDay = previous.currentDayNumber !== current.currentDayNumber ||
+    previous.currentYear !== current.currentYear ||
+    previous.currentMonth !== current.currentMonth ||
+    previous.currentDate !== current.currentDate;
+  const changedPeriod = previous.currentPeriod !== current.currentPeriod;
+  if (!changedDay && !changedPeriod) {
+    return "";
+  }
+
+  const previousPeriod = TIME_PERIOD_LABELS[previous.currentPeriod] || TIME_PERIOD_LABELS[TIME_PERIOD_MORNING];
+  const currentPeriod = TIME_PERIOD_LABELS[current.currentPeriod] || TIME_PERIOD_LABELS[TIME_PERIOD_MORNING];
+  if (!changedDay) {
+    return `【已從${previousPeriod}跳到${currentPeriod}了 -ω-)b】`;
+  }
+  if (current.currentDayNumber === previous.currentDayNumber + 1) {
+    return `【已從${previousPeriod}跳到隔天${currentPeriod}了 -ω-)b】`;
+  }
+  if (current.currentDayNumber === previous.currentDayNumber) {
+    return `【已從${previousPeriod}跳到${current.currentYear}年${current.currentMonth}月${current.currentDate}日${currentPeriod}了 -ω-)b】`;
+  }
+  return `【已從第${previous.currentDayNumber}天${previousPeriod}跳到第${current.currentDayNumber}天${currentPeriod}了 -ω-)b】`;
+}
+
 function createPendingTimeTrackingTransition(targetTimeTracking = {}, source = "auto") {
   const target = normalizeTimeTrackingState(targetTimeTracking);
   return {
@@ -6923,6 +6994,17 @@ function formatAssistantTimeTransitionWarning(timeTracking = {}) {
     return "";
   }
   return `AI 對話即將切換時間 ${formatTimeTrackingPoint(normalized)} -> ${formatTimeTrackingPoint(pendingTarget)}，如果不想切換，請在下一次對話中加入 {{保持時間}}`;
+}
+
+function formatPendingTimeTrackingWarning(timeTracking = {}) {
+  const normalized = normalizeTimeTrackingState(timeTracking);
+  if (normalized.pendingTransition?.source === "assistant_text") {
+    return formatAssistantTimeTransitionWarning(normalized);
+  }
+  if (normalized.pendingTransition?.source === "auto") {
+    return formatAutoTimePeriodWarning(normalized);
+  }
+  return "";
 }
 
 function resolvePendingTimeTrackingBeforeUserTurn(currentState, userInput = "") {
@@ -7059,7 +7141,7 @@ function updateTimeTrackingFromText(currentState, text = "", options = {}) {
 
   const detectedPeriod = detectTimePeriodFromText(content, config, matchOptions);
   if (detectedPeriod) {
-    if (!dayChangedByText && timeTracking.currentPeriod === TIME_PERIOD_EVENING && detectedPeriod === TIME_PERIOD_MORNING) {
+    if (!dayChangedByText && shouldAdvanceDayForEarlierTimePeriod(timeTracking.currentPeriod, detectedPeriod)) {
       timeTracking = advanceTimeTrackingDays(timeTracking, 1);
     }
     timeTracking = {
@@ -7119,9 +7201,7 @@ function updateTimeTrackingAfterAssistantTurn(currentState, assistantText = "", 
       ),
       updatedAt: nowIso()
     });
-    return {
-      autoTimeWarning: formatAssistantTimeTransitionWarning(currentState.timeTracking)
-    };
+    return { autoTimeWarning: formatPendingTimeTrackingWarning(currentState.timeTracking) };
   }
 
   const autoPeriod = normalizeTimeTrackingAutoPeriodConfig(timeTracking.autoPeriod);
@@ -7157,9 +7237,7 @@ function updateTimeTrackingAfterAssistantTurn(currentState, assistantText = "", 
       ),
       updatedAt: nowIso()
     });
-    return {
-      autoTimeWarning: formatAutoTimePeriodWarning(currentState.timeTracking)
-    };
+    return { autoTimeWarning: formatPendingTimeTrackingWarning(currentState.timeTracking) };
   }
 
   currentState.timeTracking = normalizeTimeTrackingState({
@@ -7328,12 +7406,20 @@ function attachTriggeredLorebooksToUserMessage(message, currentState = state, ru
   const activeRoleCard = getActiveRoleCard(currentState);
   const resolvedUserName = resolveUserDisplayName(currentState?.userProfile, runtimeUserName);
   const triggeredLorebooks = getTriggeredRoleCardLorebooks(currentState, activeRoleCard, resolvedUserName, "reasoner");
+  const permanentLorebooks = getPermanentRoleCardLorebookEntries(currentState, activeRoleCard, resolvedUserName, "reasoner");
+  const appliedLorebookNames = getAppliedLorebookEntryNames([
+    ...permanentLorebooks,
+    ...triggeredLorebooks
+  ]);
   const playerSlot = getUserMessageDiscordPlayerSlot(message);
   const modelAppendTerms = formatActiveModelAppendTermsForUser(currentState, playerSlot, runtimeUserName);
   message.baseModelContent = baseModelContent;
   message.lorebookTriggeredEntryIds = triggeredLorebooks
     .map((entry) => getLorebookEntryIdentity(entry))
     .filter(Boolean);
+  message.lorebookTriggeredEntryNames = appliedLorebookNames;
+  message.lorebookTriggerNotice = formatLorebookTriggerNotice(appliedLorebookNames);
+  message.lorebookKeepReminder = formatLorebookKeepReminder(appliedLorebookNames);
   message.modelContent = appendUserIdentityTextToContent(
     [
       prependDiscordPlayerSlotToUserContent(baseModelContent, playerSlot),
@@ -9337,8 +9423,15 @@ function isContinueDirectiveToken(input) {
 
 function parseRoleplayInput(rawInput, currentState) {
   const raw = safeText(rawInput);
-  const modelRaw = stripKeepTimeDirective(raw);
-  const modelVisibleInput = modelRaw || "【場外指令】保持時間\n【要求】本輪不要因自動機制切換早中晚，其他內容照常承接上一輪。";
+  const keepTime = hasKeepTimeDirective(raw);
+  const keepWorld = hasKeepWorldDirective(raw);
+  const modelRaw = stripKeepWorldDirective(stripKeepTimeDirective(raw));
+  const fallbackInstructions = [
+    keepTime ? "【場外指令】保持時間\n【要求】本輪不要因自動機制切換早中晚。" : "",
+    keepWorld ? "【場外指令】保持世界\n【要求】本輪不要套用任何角色卡或全局世界書。" : "",
+    "其他內容照常承接上一輪。"
+  ].filter(Boolean).join("\n");
+  const modelVisibleInput = modelRaw || fallbackInstructions;
   const wrappedContinueMatch = modelRaw.match(/^[（(]\s*([^()（）]+?)\s*[）)]$/);
   const continueToken = safeText(wrappedContinueMatch?.[1]);
   const latestAssistant = getLatestAssistantContent(currentState).slice(-600);
@@ -10035,26 +10128,34 @@ function shouldDisplayCompressionNotice(message) {
 }
 
 function getAssistantAutoTimeWarning(message) {
-  return safeText(message?.extra?.autoTimeWarning || message?.autoTimeWarning);
+  const explicitWarning = safeText(message?.extra?.autoTimeWarning || message?.autoTimeWarning);
+  if (explicitWarning) {
+    return explicitWarning;
+  }
+  const stateAfterTurnSnapshot = message?.extra?.stateAfterTurnSnapshot || message?.stateAfterTurnSnapshot;
+  return formatPendingTimeTrackingWarning(stateAfterTurnSnapshot?.timeTracking);
+}
+
+function getAssistantLorebookTriggerNotice(message) {
+  return safeText(message?.extra?.lorebookTriggerNotice || message?.lorebookTriggerNotice);
+}
+
+function getAssistantLorebookKeepReminder(message) {
+  return safeText(message?.extra?.lorebookKeepReminder || message?.lorebookKeepReminder);
 }
 
 function formatAssistantMessageForUserDisplay(message) {
   let content = safeText(message?.content);
-  if (!shouldDisplayCompressionNotice(message)) {
-    return localizeSystemText(
-      [content, getAssistantAutoTimeWarning(message)].filter(Boolean).join("\n\n"),
-      getUiLanguage()
-    );
+  const timeTransitionNotice = safeText(message?.extra?.timeTransitionNotice || message?.timeTransitionNotice);
+  const lorebookTriggerNotice = getAssistantLorebookTriggerNotice(message);
+  content = [timeTransitionNotice, lorebookTriggerNotice, content].filter(Boolean).join("\n\n");
+  if (shouldDisplayCompressionNotice(message) && !content.startsWith(COMPRESSION_USER_NOTICE_TEXT)) {
+    content = [COMPRESSION_USER_NOTICE_TEXT, content].filter(Boolean).join("\n\n");
   }
-  if (content.startsWith(COMPRESSION_USER_NOTICE_TEXT)) {
-    return localizeSystemText(
-      [content, getAssistantAutoTimeWarning(message)].filter(Boolean).join("\n\n"),
-      getUiLanguage()
-    );
-  }
-  content = [COMPRESSION_USER_NOTICE_TEXT, content].filter(Boolean).join("\n\n");
   return localizeSystemText(
-    [content, getAssistantAutoTimeWarning(message)].filter(Boolean).join("\n\n"),
+    [content, getAssistantAutoTimeWarning(message), getAssistantLorebookKeepReminder(message)]
+      .filter(Boolean)
+      .join("\n\n"),
     getUiLanguage()
   );
 }
@@ -11554,6 +11655,7 @@ function createConversationTurnDeps(options = {}) {
     resolveRuntimeUserName: (currentState, turnExtra = {}) =>
       resolveUserDisplayName(currentState.userProfile, turnExtra.discordUserName || ""),
     attachTriggeredLorebooksToUserMessage,
+    formatTimeTrackingTransitionNotice: formatAppliedTimeTransitionNotice,
     prepareUserImagesForModel: prepareUserMessageImagesForModel,
     handleGenerationError: handleConversationGenerationError,
     rollbackFailedTurn: rollbackFailedConversationTurn,
@@ -11604,6 +11706,7 @@ async function runConversationTurnStreaming({
         extra,
         userExtra: images.length > 0 ? { images } : {},
         keepTimeDirective: hasKeepTimeDirective(content),
+        keepWorldDirective: hasKeepWorldDirective(content),
         emptyInputMessage: "輸入不可空白。",
         notReadyMessage: "尚未開始。請先在網頁選擇角色卡或啟用助手。"
       }
@@ -12382,6 +12485,7 @@ async function replayConversationFromUserIndexLocked({
       extra,
       applyPendingAssistantFeedback: false,
       keepTimeDirective: hasKeepTimeDirective(storedUserContent),
+      keepWorldDirective: hasKeepWorldDirective(storedUserContent),
       userExtra: {
         ...userExtra,
         ...(replayImages.length > 0 ? { images: replayImages } : {}),
@@ -12529,6 +12633,7 @@ async function replayConversationFromDiscordMessageId({
         extra,
         applyPendingAssistantFeedback: false,
         keepTimeDirective: hasKeepTimeDirective(storedUserContent),
+        keepWorldDirective: hasKeepWorldDirective(storedUserContent),
         userExtra: {
           discordMessageId: normalizedMessageId,
           replayFromDiscordEdit: true,
@@ -12564,6 +12669,7 @@ async function runConversationTurn({ content, source, extra = {}, images = [], c
         extra,
         userExtra: images.length > 0 ? { images } : {},
         keepTimeDirective: hasKeepTimeDirective(content),
+        keepWorldDirective: hasKeepWorldDirective(content),
         emptyInputMessage: "輸入不可空白。",
         notReadyMessage: "尚未開始。請先在網頁選擇角色卡或啟用助手。"
       }
