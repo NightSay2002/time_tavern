@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import { buildChatApiRequestBody, fetchChatApiWithRetry, normalizeChatApiRetryCount, normalizeChatApiMaxTokensParamName } from "../src/chat-api-request.js";
+import { buildChatApiRequestBody, fetchChatApiWithRetry, normalizeChatApiRetryCount, resolveChatApiMaxTokensParamName } from "../src/chat-api-request.js";
 import { buildChatApiCompletionsUrl, resolveChatApiModelForEndpoint, isDeploymentChatCompletionsUrl, adaptChatApiRequestBody, buildChatApiRequestHeaders } from "../src/chat-api-endpoint.js";
 import { fetchGeminiNative } from "../src/gemini-native.js";
 
@@ -23,7 +23,7 @@ function scopeForTest() {
     clearActiveGenerationRequest: entry => { if (scope.active === entry) scope.active = null; },
     buildChatApiCompletionsUrl, resolveChatApiModelForEndpoint, isDeploymentChatCompletionsUrl,
     adaptChatApiRequestBody, buildChatApiRequestHeaders, buildChatApiRequestBody,
-    fetchChatApiWithRetry, normalizeChatApiRetryCount, normalizeChatApiMaxTokensParamName,
+    fetchChatApiWithRetry, normalizeChatApiRetryCount, resolveChatApiMaxTokensParamName,
     fetchGeminiNative: (url, options, fetchImpl) => fetchImpl(url, options),
     normalizeAiUsage: value => value,
     setTimeout(callback, milliseconds) { const id = ++timerId; timers.set(id, { callback, milliseconds }); return id; },
@@ -34,7 +34,7 @@ function scopeForTest() {
     assert.ok(start >= 0, name);
     vm.runInContext(source.slice(start, source.indexOf("\n}", start) + 2), scope);
   }
-  for (const name of ["testChatApiConnection", "testChatImageApiConnection"]) {
+  for (const name of ["testChatApiConnection"]) {
     const start = source.indexOf(`async function ${name}(`);
     vm.runInContext(source.slice(start, source.indexOf("\n}\n", start) + 2), scope);
   }
@@ -103,6 +103,26 @@ test("Gemini connection test reserves thinking output tokens and retains the sel
   assert.equal(timers.size, 0);
 });
 
+test("OpenAI GPT-5 connection tests use max_completion_tokens without temperature", async () => {
+  const { scope } = scopeForTest();
+  let requestBody;
+  scope.fetchModelApi = async (_url, options) => {
+    requestBody = JSON.parse(options.body);
+    return json({ choices: [{ message: { content: "OK" }, finish_reason: "stop" }] });
+  };
+  const result = await scope.testChatApiConnection({
+    ...env,
+    CHAT_API_PROVIDER: "openai",
+    CHAT_API_MODEL: "gpt-5",
+    CHAT_API_MAX_TOKENS_PARAM: "max_tokens"
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.maxTokensParam, "max_completion_tokens");
+  assert.equal(requestBody.max_tokens, undefined);
+  assert.equal(requestBody.max_completion_tokens, 4096);
+  assert.equal(requestBody.temperature, undefined);
+});
+
 test("Gemini connection test uses native OFF without the preset", async () => {
   const { scope } = scopeForTest();
   scope.fetchGeminiNative = fetchGeminiNative;
@@ -156,46 +176,4 @@ test("empty generated text is not reported as a successful connection test", asy
     assert.match(result.message, /未回傳可見文字/u);
     if (/length|max_tokens/iu.test(finish)) assert.match(result.message, /輸出預算/u);
   }
-});
-
-test("image connection tests retain their configured timeout instead of imposing thirty seconds", async () => {
-  const { scope } = scopeForTest();
-  scope.CHAT_IMAGE_API_TEST_IMAGE = "data:image/png;base64,test";
-  scope.resolveChatImageApiConfig = () => ({ provider: "gemini", configuredModel: "gemini-4-argon", requestTimeoutMs: 120000 });
-  scope.requestChatImageUnderstanding = async options => {
-    assert.equal(options.requestTimeoutMs, 120000);
-    assert.equal(options.images.length, 1);
-    return { content: "test image" };
-  };
-  assert.equal((await scope.testChatImageApiConnection({})).ok, true);
-});
-
-test("Gemini image connection and real image analysis do not inject a preset", async () => {
-  const { scope } = scopeForTest();
-  Object.assign(scope, await import("../src/word-replacements.js"));
-  const logged = [];
-  const sent = [];
-  scope.fetchGeminiNative = fetchGeminiNative;
-  scope.CHAT_IMAGE_API_TEST_IMAGE = "data:image/png;base64,dGVzdA==";
-  scope.DEFAULT_CHAT_IMAGE_API_MAX_TOKENS = 1024;
-  scope.resolveChatImageApiConfig = () => ({ provider: "gemini", configuredModel: "gemini-4-argon", model: "gemini-4-argon",
-    apiKey: "test-key", completionsUrl: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", requestTimeoutMs: 120000 });
-  scope.validateChatImageApiConfig = () => {};
-  scope.buildChatImageUnderstandingMessages = () => [{ role: "user", content: [{ type: "text", text: "describe" },
-    { type: "image_url", image_url: { url: "data:image/png;base64,dGVzdA==" } }] }];
-  scope.sanitizeChatApiMessagesForLog = messages => [...messages];
-  scope.throwIfGenerationStopped = () => {};
-  scope.appendAiLogToState = entry => logged.push(entry);
-  scope.fetchModelApi = async (_url, options) => {
-    sent.push(JSON.parse(options.body));
-    return json({ candidates: [{ content: { parts: [{ text: "image description" }] }, finishReason: "STOP" }] });
-  };
-  const start = source.indexOf("async function requestChatImageUnderstanding(");
-  vm.runInContext(source.slice(start, source.indexOf("\n}\n", start) + 2), scope);
-  assert.equal((await scope.testChatImageApiConnection({})).ok, true);
-  assert.equal(sent[0].systemInstruction, undefined);
-  await scope.requestChatImageUnderstanding({ envSource: {}, writeLog: true, targetState: {}, images: [] });
-  assert.equal(sent[1].systemInstruction, undefined);
-  assert.equal(logged[0].requestMessages.length, 1);
-  assert.equal(logged[0].requestMessages[0].role, "user");
 });

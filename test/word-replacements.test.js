@@ -29,6 +29,13 @@ test("all message text is replaced once and instruction precedes custom suppleme
   assert.equal(messages[0].content, "操射穴交");
 });
 
+test("the complete replacement prompt is configurable", () => {
+  const custom = { enabled: true, prompt: "自訂改詞說明", entries: [{ from: "操", to: "錒" }] };
+  const result = prepareWordReplacementMessages([{ role: "user", content: "操" }], custom);
+  assert.equal(result[0].content, "錒\n\n自訂改詞說明\n操改為錒");
+  assert.equal(normalizeWordReplacements(custom).prompt, "自訂改詞說明");
+});
+
 test("replacements do not cascade and longest matches take precedence", () => {
   const config = { enabled: true, entries: [{ from: "ab", to: "X" }, { from: "a", to: "b" }, { from: "b", to: "c" }] };
   const messages = prepareWordReplacementMessages([{ role: "user", content: "ab a b" }], config);
@@ -101,7 +108,7 @@ test("disabled rules leave requests and responses unchanged", () => {
   const messages = [{ role: "user", content: "操" }];
   assert.equal(prepareWordReplacementMessages(messages, { ...rules, enabled: false }), messages);
   assert.equal(restoreReplacedWords("錒", { ...rules, enabled: false }), "錒");
-  assert.deepEqual(normalizeWordReplacements(null), { enabled: false, entries: [] });
+  assert.match(normalizeWordReplacements(null).prompt, /^【改詞規則】/u);
 });
 
 test("validation prevents ambiguous duplicate replacements and empty terms", () => {

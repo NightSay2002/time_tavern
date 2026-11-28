@@ -36,21 +36,22 @@ test("web exposes a global lorebook editor with global and per-entry switches", 
 
 test("global lorebooks share role-card trigger rules but stay out of assistant mode", () => {
   const renderedEntriesSource = functionSource("getRenderedRoleCardLorebookEntries", "getLorebookContextSource");
+  const matchingSource = functionSource("matchAvailableLorebookEntries", "resolveTriggeredLorebookEntries");
   const triggeredSource = functionSource("resolveTriggeredLorebookEntries", "getPermanentRoleCardLorebookEntries");
   const permanentSource = functionSource("getPermanentRoleCardLorebookEntries", "getTriggeredRoleCardLorebooks");
   const attachSource = functionSource("attachTriggeredLorebooksToUserMessage", "getMinimumReplyChars");
   assert.match(renderedEntriesSource, /globalLorebook\.enabled/u);
   assert.match(renderedEntriesSource, /\.\.\.normalizeRoleCardLorebooks\(roleCard\?\.lorebooks\)/u);
   assert.match(renderedEntriesSource, /\.\.\.globalEntries/u);
-  assert.match(triggeredSource, /getRenderedRoleCardLorebookEntries/u);
+  assert.match(matchingSource, /getRenderedRoleCardLorebookEntries/u);
   assert.match(permanentSource, /getRenderedRoleCardLorebookEntries/u);
   assert.match(triggeredSource, /hasKeepWorldDirective/u);
   assert.match(permanentSource, /hasKeepWorldDirective/u);
   assert.match(attachSource, /hasActiveAssistantTarget\(currentState\)[\s\S]*?return message/u);
   assert.match(attachSource, /lorebookTriggerNotice/u);
-  assert.match(attachSource, /lorebookKeepReminder/u);
+  assert.doesNotMatch(attachSource, /lorebookKeepReminder/u);
   assert.match(serverSource, /【!! 世界書觸發了 \$\{normalized\.join\("、"\)\}】/u);
-  assert.match(serverSource, /如果不想觸發世界書/u);
+  assert.match(serverSource, /下一輪可能觸發世界書/u);
 });
 
 test("global lorebooks persist with cards and remain outside conversation saves", () => {
@@ -81,17 +82,28 @@ test("lorebook content never chains to global or card entries through prepared i
     getAttachedLorebookEntryIdsSinceLastCompression: current => new Set(current.attached || []),
     getLorebookEntryIdentity: entry => entry.id,
     isPermanentLorebookEntry: entry => Boolean(entry.permanent),
+    hasActiveAssistantTarget: current => Boolean(current.activeAssistantMode),
+    normalizeLorebookProbability: (value, fallback) => value ?? fallback,
+    normalizeChineseTextForMatch: text => text,
     splitLorebookKeywords: keywords => keywords || [],
     passesLorebookProbability: entry => entry.probability !== 0,
     hasKeepWorldDirective: text => String(text || "").includes("保持世界")
   });
-  for (const [name, next] of [["getLorebookContextSource", "getLorebookEntryIdentity"], ["doesLorebookKeywordGroupMatch", "doesLorebookEntryMatchSource"], ["doesLorebookEntryMatchSource", "isPermanentLorebookEntry"], ["resolveTriggeredLorebookEntries", "getPermanentRoleCardLorebookEntries"]]) {
+  for (const [name, next] of [
+    ["getLorebookContextSource", "getLorebookEntryIdentity"],
+    ["doesLorebookKeywordGroupMatch", "doesLorebookEntryMatchSource"],
+    ["doesLorebookEntryMatchSource", "isPermanentLorebookEntry"],
+    ["matchAvailableLorebookEntries", "resolveTriggeredLorebookEntries"],
+    ["resolveTriggeredLorebookEntries", "getPermanentRoleCardLorebookEntries"],
+    ["getAppliedLorebookEntryNames", "formatLorebookTriggerNotice"],
+    ["formatNextTurnLorebookNotice", "formatRoleCardForPrompt"]
+  ]) {
     vm.runInContext(functionSource(name, next), scope);
   }
   const entries = [
-    { id: "global:a", keywords: ["alpha"], content: "beta", enabled: true },
-    { id: "card:b", keywords: ["beta"], content: "gamma", enabled: true },
-    { id: "global:c", keywords: ["gamma"], content: "delta", enabled: true },
+    { id: "global:a", key: "Alpha", keywords: ["alpha"], content: "beta", enabled: true },
+    { id: "card:b", key: "Beta", keywords: ["beta"], content: "gamma", enabled: true },
+    { id: "global:c", key: "Gamma", keywords: ["gamma"], content: "delta", enabled: true },
     { id: "disabled", keywords: ["alpha"], enabled: false },
     { id: "permanent", keywords: ["alpha"], permanent: true },
     { id: "zero", keywords: ["alpha"], probability: 0 }
@@ -111,6 +123,12 @@ test("lorebook content never chains to global or card entries through prepared i
   assert.deepEqual(ids(), ["card:b", "global:c"]);
   current.conversation.at(-1).content = "{{保持世界}}\nalpha beta gamma";
   assert.deepEqual(ids(), []);
+  const preview = (assistant) => scope.formatNextTurnLorebookNotice(current, assistant);
+  assert.match(preview("Alpha Beta"), /下一輪可能觸發世界書：Beta。/u);
+  assert.match(preview("Beta Gamma"), /下一輪可能觸發世界書：Beta、Gamma。/u);
+  assert.equal(preview("quiet"), "");
+  current.activeAssistantMode = "assistant";
+  assert.equal(preview("Beta Gamma"), "");
 });
 
 test("copying card lorebooks only appends new names and persists independent entries", { timeout: 30000 }, async t => {

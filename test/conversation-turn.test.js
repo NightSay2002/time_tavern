@@ -180,13 +180,20 @@ test("a user period-advance word moves one period before generation", async () =
   assert.equal(result.assistantMessage.timeTransitionNotice, "已從morning跳到noon");
 });
 
-test("copies lorebook head and tail notices onto the assistant message", async () => {
+test("lorebook head describes this turn and tail is forecast from finalized output", async () => {
   const events = [];
   const state = createPendingState();
   const deps = createWorkflowDeps(events);
   deps.attachTriggeredLorebooksToUserMessage = (message) => {
     message.lorebookTriggerNotice = "【!! 世界書觸發了 校園、雨天】";
-    message.lorebookKeepReminder = "如果不想觸發世界書，請在下一次對話中加入 {{保持世界}}";
+    message.lorebookKeepReminder = "舊版尾端提示";
+  };
+  deps.generateAssistant = () => ({ content: "來到港口" });
+  deps.updateCompressionAfterAssistantMessage = () => { events.push({ type: "after-compression" }); };
+  deps.formatNextTurnLorebookNotice = (_state, text) => {
+    assert.equal(events.at(-1).type, "after-compression");
+    assert.equal(text, "來到港口");
+    return "下一輪可能觸發世界書：港口。";
   };
 
   const result = await runConversationTurnWorkflow(deps, {
@@ -197,10 +204,8 @@ test("copies lorebook head and tail notices onto the assistant message", async (
   });
 
   assert.equal(result.assistantMessage.lorebookTriggerNotice, "【!! 世界書觸發了 校園、雨天】");
-  assert.equal(
-    result.assistantMessage.lorebookKeepReminder,
-    "如果不想觸發世界書，請在下一次對話中加入 {{保持世界}}"
-  );
+  assert.equal(result.assistantMessage.lorebookKeepReminder, undefined);
+  assert.equal(result.assistantMessage.lorebookNextTurnNotice, "下一輪可能觸發世界書：港口。");
 });
 
 test("saves an image-only turn without creating or post-processing an assistant message", async () => {
@@ -383,16 +388,12 @@ test("failed expansion keeps the generated answer and stores a separate warning"
   assert.equal(result.failed, false);
 });
 
-test("prepares specialist image context before calling the main model", async () => {
+test("passes image messages directly to the main model generator", async () => {
   const events = [];
   const state = createPendingState();
   const deps = createWorkflowDeps(events);
-  deps.prepareUserImagesForModel = async ({ userMessage }) => {
-    events.push({ type: "prepare-images" });
-    userMessage.modelContent = `${userMessage.modelContent}\n\n【圖片處理模型辨識結果】\n圖片描述`;
-  };
   deps.generateAssistant = ({ userMessage }) => {
-    events.push({ type: "generate", content: userMessage.modelContent });
+    events.push({ type: "generate", images: userMessage.images });
     return { content: "assistant reply", modelProcessingResult: { skipReasoner: true } };
   };
 
@@ -403,27 +404,20 @@ test("prepares specialist image context before calling the main model", async ()
     userExtra: { images: [{ imageUrl: "data:image/png;base64,AA==" }] }
   });
 
-  assert.deepEqual(
-    events.filter((event) => ["prepare-images", "generate"].includes(event.type)).map((event) => event.type),
-    ["prepare-images", "generate"]
-  );
-  assert.match(events.find((event) => event.type === "generate")?.content || "", /圖片處理模型辨識結果/u);
+  assert.equal(events.filter((event) => event.type === "generate").length, 1);
+  assert.equal(events.find((event) => event.type === "generate")?.images?.[0]?.imageUrl, "data:image/png;base64,AA==");
 });
 
-test("a specialist image failure rolls back the turn without calling the main model", async () => {
+test("a main model image failure rolls back the turn and keeps its hint", async () => {
   const events = [];
   const state = createPendingState();
   const deps = createWorkflowDeps(events);
-  deps.prepareUserImagesForModel = async () => {
-    events.push({ type: "prepare-images" });
-    throw new Error("圖片處理 API 回傳空白內容");
-  };
   deps.generateAssistant = () => {
     events.push({ type: "generate" });
-    return { content: "不應呼叫" };
+    throw new Error("unsupported image");
   };
   deps.handleGenerationError = (error) => ({
-    content: `模型呼叫失敗，已改用錯誤訊息回覆：${error.message}`,
+    content: `圖片處理失敗，請更換支援圖片的主要模型：${error.message}`,
     excludeFromModel: true,
     modelProcessingResult: { skipReasoner: false }
   });
@@ -437,11 +431,12 @@ test("a specialist image failure rolls back the turn without calling the main mo
   const result = await runConversationTurnWorkflow(deps, {
     state,
     content: "看圖",
-    source: "discord"
+    source: "discord",
+    userExtra: { images: [{ imageUrl: "data:image/png;base64,AA==" }] }
   });
 
-  assert.equal(events.some((event) => event.type === "generate"), false);
+  assert.equal(events.filter((event) => event.type === "generate").length, 1);
   assert.equal(events.filter((event) => event.type === "rollback").length, 1);
   assert.equal(result.failed, true);
-  assert.match(result.assistantMessage.content, /圖片處理 API 回傳空白內容/u);
+  assert.match(result.assistantMessage.content, /支援圖片的主要模型/u);
 });

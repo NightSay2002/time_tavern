@@ -1,10 +1,15 @@
-import { getGeminiReasoningEfforts } from "./public/chat-api-provider-settings.js";
+import { getChatApiReasoningEfforts, getChatApiTemperatureRange, normalizeGlmModelEffort } from "./public/chat-api-provider-settings.js";
 
 const DEEPSEEK_REASONING_EFFORTS = new Set(["none", "low", "high", "max"]);
-const GLM_REASONING_EFFORTS = new Set(["none", "low", "high", "max"]);
 
 export function normalizeChatApiMaxTokensParamName(value = "") {
   return value === "max_completion_tokens" ? "max_completion_tokens" : "max_tokens";
+}
+
+export function resolveChatApiMaxTokensParamName(provider = "", value = "") {
+  return String(provider || "").trim().toLowerCase() === "openai"
+    ? "max_completion_tokens"
+    : normalizeChatApiMaxTokensParamName(value);
 }
 
 export function normalizeDeepSeekReasoningEffort(value = "") {
@@ -12,57 +17,12 @@ export function normalizeDeepSeekReasoningEffort(value = "") {
   return DEEPSEEK_REASONING_EFFORTS.has(normalized) ? normalized : "";
 }
 
-export function normalizeGlmReasoningEffort(value = "") {
-  const normalized = String(value || "").trim().toLowerCase();
-  return GLM_REASONING_EFFORTS.has(normalized) ? normalized : "";
-}
-
 export function canDisableChatApiReasoning(provider = "", model = "") {
-  const normalizedProvider = String(provider || "").trim().toLowerCase();
-  const normalizedModel = String(model || "").trim().toLowerCase();
-  if (normalizedProvider === "deepseek") {
-    return true;
-  }
-  if (normalizedProvider === "zhipu") {
-    const match = normalizedModel.match(/^glm-(\d+)(?:[.]([0-9]+))?/u);
-    if (!match) {
-      return false;
-    }
-    const major = Number(match[1]);
-    const minor = Number(match[2] || 0);
-    return major > 4 || (major === 4 && minor >= 5);
-  }
-  if (normalizedProvider === "gemini") {
-    return getGeminiReasoningEfforts(normalizedModel).includes("none");
-  }
-  if (normalizedProvider === "openai") {
-    if (/^gpt-5(?:[.]\d+)?-pro(?:-|$)/u.test(normalizedModel)) {
-      return false;
-    }
-    const match = normalizedModel.match(/^gpt-5[.](\d+)(?:-|$)/u);
-    return Boolean(match && Number(match[1]) >= 1);
-  }
-  return false;
+  return getChatApiReasoningEfforts(String(provider || "").trim().toLowerCase(), model).includes("none");
 }
 
 export function canSetChatApiReasoningStrength(provider = "", model = "") {
-  const normalizedProvider = String(provider || "").trim().toLowerCase();
-  if (normalizedProvider === "deepseek") {
-    return true;
-  }
-  if (normalizedProvider === "gemini") {
-    return getGeminiReasoningEfforts(model).some((effort) => effort !== "none");
-  }
-  if (normalizedProvider !== "zhipu") {
-    return false;
-  }
-  const match = String(model || "").trim().toLowerCase().match(/^glm-(\d+)(?:[.]([0-9]+))?/u);
-  if (!match) {
-    return false;
-  }
-  const major = Number(match[1]);
-  const minor = Number(match[2] || 0);
-  return major > 5 || (major === 5 && minor >= 2);
+  return getChatApiReasoningEfforts(String(provider || "").trim().toLowerCase(), model).some((effort) => effort !== "none");
 }
 
 export function resolveChatApiReasoningEffort(provider = "", value = "", model = "") {
@@ -70,22 +30,9 @@ export function resolveChatApiReasoningEffort(provider = "", value = "", model =
   if (normalizedProvider === "deepseek") {
     return normalizeDeepSeekReasoningEffort(value) || "high";
   }
-  if (normalizedProvider === "zhipu") {
-    const normalized = normalizeGlmReasoningEffort(value);
-    if (normalized === "none") {
-      return canDisableChatApiReasoning(normalizedProvider, model) ? normalized : "";
-    }
-    return canSetChatApiReasoningStrength(normalizedProvider, model) ? normalized : "";
-  }
-  if (normalizedProvider === "gemini") {
-    const normalized = String(value || "").trim().toLowerCase();
-    return getGeminiReasoningEfforts(model).includes(normalized) ? normalized : "";
-  }
-  if (normalizedProvider === "openai") {
-    const normalized = String(value || "").trim().toLowerCase();
-    return normalized === "none" && canDisableChatApiReasoning(normalizedProvider, model) ? "none" : "";
-  }
-  return "";
+  let normalized = String(value || "").trim().toLowerCase();
+  if (normalizedProvider === "zhipu") normalized = normalizeGlmModelEffort(model, normalized);
+  return getChatApiReasoningEfforts(normalizedProvider, model).includes(normalized) ? normalized : "";
 }
 
 export function shouldIncludeUserCustomSupplement(reasoningEffort = "") {
@@ -172,11 +119,8 @@ export function buildChatApiRequestBody({
   maxTokensParamName = "max_tokens"
 }) {
   const normalizedProvider = String(provider || "").trim().toLowerCase();
-  const normalizedDeepSeekEffort = normalizeDeepSeekReasoningEffort(reasoningEffort);
-  const normalizedGlmEffort = normalizeGlmReasoningEffort(reasoningEffort);
-  const explicitDeepSeekThinking = normalizedProvider === "deepseek" && normalizedDeepSeekEffort;
-  const supportsThinkingToggle = canDisableChatApiReasoning(normalizedProvider, model);
-  const supportsReasoningStrength = canSetChatApiReasoningStrength(normalizedProvider, model);
+  const effort = resolveChatApiReasoningEffort(normalizedProvider, reasoningEffort, model);
+  const temperatureRange = getChatApiTemperatureRange(normalizedProvider, model, effort);
   const requestBody = {
     model,
     messages
@@ -188,41 +132,29 @@ export function buildChatApiRequestBody({
     }
   }
 
-  if (
-    Number.isFinite(temperature) &&
-    (!explicitDeepSeekThinking || normalizedDeepSeekEffort === "none")
-  ) {
-    requestBody.temperature = temperature;
+  if (Number.isFinite(temperature) && temperatureRange) {
+    const [min, max] = temperatureRange;
+    const adjusted = Math.min(max, Math.max(min, temperature));
+    requestBody.temperature = normalizedProvider === "zhipu" ? Math.round(adjusted * 100) / 100 : adjusted;
   }
 
-  if (explicitDeepSeekThinking) {
-    requestBody.thinking = {
-      type: normalizedDeepSeekEffort === "none" ? "disabled" : "enabled"
-    };
-    if (normalizedDeepSeekEffort !== "none") {
-      requestBody.reasoning_effort = normalizedDeepSeekEffort;
+  if (effort) {
+    if (normalizedProvider === "openrouter") {
+      requestBody.reasoning = { effort };
+    } else if ((normalizedProvider === "qwen" && ["none", "enabled"].includes(effort) &&
+        getChatApiReasoningEfforts("qwen", model).includes("enabled")) ||
+        (normalizedProvider === "tokenhub" && String(model).trim().toLowerCase() === "qwen3.5-plus")) {
+      requestBody.enable_thinking = effort !== "none";
+    } else if (["deepseek", "zhipu", "byteplus"].includes(normalizedProvider) ||
+        (["kimi", "tokenhub", "minimax"].includes(normalizedProvider) && ["none", "enabled"].includes(effort))) {
+      requestBody.thinking = { type: effort === "none" ? "disabled" : "enabled" };
+      if (effort !== "none" && effort !== "enabled") requestBody.reasoning_effort = effort;
+    } else {
+      requestBody.reasoning_effort = effort;
     }
   }
 
-  if (normalizedProvider === "zhipu" && supportsThinkingToggle && normalizedGlmEffort) {
-    requestBody.thinking = {
-      type: normalizedGlmEffort === "none" ? "disabled" : "enabled",
-      ...(normalizedGlmEffort === "none" ? {} : { clear_thinking: false })
-    };
-    if (normalizedGlmEffort && normalizedGlmEffort !== "none" && supportsReasoningStrength) {
-      requestBody.reasoning_effort = normalizedGlmEffort;
-    }
-  }
-
-  if (normalizedProvider === "gemini") {
-    const effort = resolveChatApiReasoningEffort(normalizedProvider, reasoningEffort, model);
-    if (effort) requestBody.reasoning_effort = effort;
-  }
-  if (normalizedProvider === "openai" && reasoningEffort === "none" && supportsThinkingToggle) {
-    requestBody.reasoning_effort = "none";
-  }
-
-  requestBody[normalizeChatApiMaxTokensParamName(maxTokensParamName)] = maxTokens;
+  requestBody[resolveChatApiMaxTokensParamName(normalizedProvider, maxTokensParamName)] = maxTokens;
   if (stream) {
     requestBody.stream = true;
     requestBody.stream_options = {

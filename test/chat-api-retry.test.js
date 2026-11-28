@@ -107,8 +107,12 @@ test("successful streaming responses are returned unread and never replayed afte
 test("retry setting is wired into streaming, nonstreaming, test requests and the environment form", () => {
   const source = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
   assert.equal([...source.matchAll(/await fetchChatApiWithRetry\(/gu)].length, 3);
-  assert.equal([...source.matchAll(/retries: normalizeChatApiRetryCount\(process.env.CHAT_API_RETRY_COUNT\)/gu)].length, 2);
+  assert.equal([...source.matchAll(/retries: normalizeChatApiRetryCount\(process.env.CHAT_API_RETRY_COUNT\)/gu)].length, 1);
+  assert.match(source, /retries: modelApi \? modelApi\.failureRetryCount : normalizeChatApiRetryCount\(process\.env\.CHAT_API_RETRY_COUNT\)/u);
   assert.match(source, /failureRetryCount: normalizeChatApiRetryCount\(envSource.CHAT_API_RETRY_COUNT\)/u);
+  assert.match(source, /failureRetryCount: normalizeChatApiRetryCount\(envObjectFirstText\(envSource, \["CHAT_MODEL_API_RETRY_COUNT"\], "3"\)\)/u);
   const app = fs.readFileSync(new URL("../src/public/app.js", import.meta.url), "utf8");
   assert.match(app, /key: "CHAT_API_RETRY_COUNT"[\s\S]*?min: "0",[\s\S]*?max: "20",[\s\S]*?step: "1"/u);
+  assert.match(app, /key: "CHAT_MODEL_API_RETRY_COUNT"/u);
+  assert.doesNotMatch(app, /key: "CHAT_IMAGE_API_RETRY_COUNT"/u);
 });

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import { getManualApiPricing } from "../src/public/api-price-overrides.js";
 import { fetchGeminiNative } from "../src/gemini-native.js";
 
 const server = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
@@ -17,7 +16,7 @@ function loadFunctions(scope, source, names) {
 }
 
 function pricingScope() {
-  const scope = vm.createContext({ safeText: value => String(value ?? "").trim(), TextDecoder, getManualApiPricing, process: { env: {} } });
+  const scope = vm.createContext({ safeText: value => String(value ?? "").trim(), TextDecoder, getRefreshedApiPricing: () => undefined });
   const start = server.indexOf("const CHAT_API_COST_PRICING =");
   const end = server.indexOf("const openRouterEndpointPricing = new Map();", start);
   vm.runInContext(server.slice(start, end + "const openRouterEndpointPricing = new Map();".length), scope);
@@ -52,6 +51,18 @@ test("new official models price Gemini, GLM and OpenAI without crossing provider
   assert.equal(free.amount, 0);
 });
 
+test("refreshed prices see both token tiers and do not change historical accounting", () => {
+  const p = pricingScope();
+  const original = p.normalizeAiUsage(tokens, "zhipu");
+  assert.equal(p.calculateAiUsageCost(original, "glm-5.1").outputPerMillion, 24);
+  p.getRefreshedApiPricing = (provider, model, input, output) => {
+    assert.deepEqual([provider, model, input, output], ["zhipu", "glm-5.1", 1000, 100]);
+    return { provider, currency: "CNY", inputCacheHitPerMillion: 1, inputCacheMissPerMillion: 2, outputPerMillion: 3 };
+  };
+  assert.equal(p.calculateAiUsageCost(original, "glm-5.1").outputPerMillion, 3);
+  assert.equal(p.calculateAiUsageCost(original, "glm-5.1", "2026-10-27", true), null);
+});
+
 test("Gemini introductory prices use the request date and only backfill verified historical periods", () => {
   const p = pricingScope();
   const usage = p.normalizeAiUsage(tokens, "gemini");
@@ -83,22 +94,6 @@ test("Carbon and Hydrogen use their official paid rates and Carbon switches at t
   assert.equal(p.calculateAiUsageCost(p.normalizeAiUsage(tokens, "custom"), "gemini-4-hydrogen", "2026-11-15T00:00:00Z"), null);
 });
 
-test("all providers honor exact manual unit prices but actual charges and stored snapshots win", () => {
-  const p = pricingScope();
-  for (const provider of ["deepseek", "gemini", "openai", "zhipu", "openrouter", "custom"]) {
-    const endpoint = provider === "custom" ? "https://example.test/v1/chat/completions" : provider === "openrouter" ? "vendor/fp8" : "";
-    p.process.env.API_PRICING_OVERRIDES = JSON.stringify([{ provider, model: "model", endpoint, currency: "HKD", inputCacheMissPerMillion: 2, inputCacheHitPerMillion: 0.5, outputPerMillion: 5 }]);
-    const usage = p.normalizeAiUsage(tokens, provider, endpoint);
-    const cost = p.calculateAiUsageCost(usage, "model");
-    assert.equal(cost.source, "user_configured");
-    assert.equal(cost.currency, "HKD");
-    assert.equal(cost.amount, 0.0022);
-    assert.equal(p.calculateAiUsageCost(usage, "other"), null);
-    const actual = p.normalizeAiUsage({ ...tokens, cost: { amount: 0.123, currency: "USD" } }, provider, endpoint);
-    assert.equal(p.calculateAiUsageCost(actual, "model").amount, 0.123);
-  }
-});
-
 test("explicit currency cost fields are actual charges for any API and missing usage stays unknown", () => {
   const p = pricingScope();
   for (const provider of ["deepseek", "gemini", "openai", "zhipu", "openrouter", "custom"]) {
@@ -108,16 +103,10 @@ test("explicit currency cost fields are actual charges for any API and missing u
   }
 });
 
-test("new logs preserve manual pricing snapshots and distinguish missing usage from missing rates", () => {
+test("new logs distinguish missing usage from missing rates", () => {
   const p = pricingScope();
-  p.process.env.API_PRICING_OVERRIDES = JSON.stringify([{ provider: "gemini", model: "gemini-4-argon", currency: "HKD", inputCacheMissPerMillion: 1, inputCacheHitPerMillion: 0.1, outputPerMillion: 2 }]);
-  p.appendAiLogToState({ model: "gemini-4-argon", usage: p.normalizeAiUsage(tokens, "gemini"), createdAt: "2026-10-28T00:00:00Z" });
-  assert.equal(p.state.aiLogs[0].usage.cost.source, "user_configured");
-  assert.equal(p.state.aiLogs[0].usage.cost.currency, "HKD");
-  p.process.env.API_PRICING_OVERRIDES = "[]";
-  assert.equal(p.normalizeAiLog(p.state.aiLogs[0]).usage.cost.currency, "HKD");
   p.appendAiLogToState({ model: "unknown", usage: p.normalizeAiUsage(tokens, "custom") });
-  assert.match(p.state.aiLogs.at(-1).usage.costUnavailableReason, /沒有適用/u);
+  assert.match(p.state.aiLogs.at(-1).usage.costUnavailableReason, /沒有可用牌價/u);
   p.appendAiLogToState({ model: "unknown", usage: {} });
   assert.match(p.state.aiLogs.at(-1).usage.costUnavailableReason, /token 用量/u);
 });

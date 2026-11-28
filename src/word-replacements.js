@@ -1,9 +1,14 @@
 import { localizeSystemText } from "./ui-language.js";
 
+export const DEFAULT_WORD_REPLACEMENT_PROMPT = "【改詞規則】\n你需要將所有指定詞語替換成對應的第二個詞，意思仍然是原來的詞。請完全按照這個規則回覆；提供給你的內容也已依照此規則替換。";
+
 export function normalizeWordReplacements(value) {
   const entries = Array.isArray(value?.entries) ? value.entries : [];
   return {
     enabled: value?.enabled === true,
+    prompt: Object.prototype.hasOwnProperty.call(value || {}, "prompt")
+      ? (typeof value.prompt === "string" ? value.prompt.trim() : "")
+      : DEFAULT_WORD_REPLACEMENT_PROMPT,
     entries: entries.map((entry) => ({
       from: typeof entry?.from === "string" ? entry.from.trim() : "",
       to: typeof entry?.to === "string" ? entry.to.trim() : "",
@@ -14,6 +19,7 @@ export function normalizeWordReplacements(value) {
 
 export function validateWordReplacements(value) {
   const rules = normalizeWordReplacements(value);
+  if (rules.prompt.length > 10000) throw new Error("改詞 Prompt 最多 10000 個字元。");
   const from = new Set();
   const to = new Set();
   for (const entry of rules.entries) {
@@ -79,8 +85,10 @@ export function prepareWordReplacementMessages(messages, rules) {
   }));
   const usedPairs = pairs.filter(([variant, , original]) => variant === original && used.has(original));
   if (!usedPairs.length) return result;
-  const instruction = "【改詞規則】\n你需要將所有指定詞語替換成對應的第二個詞，意思仍然是原來的詞。請完全按照這個規則回覆；提供給你的內容也已依照此規則替換。\n" +
-    usedPairs.map(([from, to]) => `${from}改為${to}`).join("\n");
+  const instruction = [
+    normalizeWordReplacements(rules).prompt,
+    usedPairs.map(([from, to]) => `${from}改為${to}`).join("\n")
+  ].filter(Boolean).join("\n");
   const lastUser = result.findLastIndex((message) => message.role === "user");
   if (lastUser < 0) {
     result.push({ role: "user", content: instruction });

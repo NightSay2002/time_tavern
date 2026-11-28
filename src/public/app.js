@@ -1,12 +1,19 @@
 ﻿import {
-  canDisableChatApiReasoning,
+  CHAT_API_PROVIDER_OPTIONS,
   createChatApiProviderDrafts,
+  createSpecialistApiProviderDrafts,
   getChatApiProviderEnvEntries,
-  getGeminiReasoningEfforts,
+  getChatApiProviderManagedEnvKeys,
+  getChatApiReasoningEfforts,
+  getChatApiTemperatureRange,
+  getSpecialistApiProviderEnvEntries,
   getOfficialChatApiBaseUrl,
+  getOfficialChatApiCatalogUrl,
   normalizeChatApiProviderSetting,
+  normalizeGlmModelEffort,
   resolveChatApiReasoningEffort
-} from "./chat-api-provider-settings.js?v=20261115-mobile-gemini";
+} from "./chat-api-provider-settings.js?v=20261128-local-channels";
+import { armFirstVisitWelcome } from "./first-visit-welcome.js?v=20261128-hostess-jump";
 import {
   createUiLanguageController,
   normalizeUiLanguage,
@@ -15,7 +22,6 @@ import {
   UI_LANGUAGE_SIMPLIFIED,
   UI_LANGUAGE_TRADITIONAL
 } from "./ui-language.js?v=20261115-word-variants";
-import { formatApiPriceOverridesEnv, parseApiPriceOverrides } from "./api-price-overrides.js";
 
 const el = {
   mobileInfoToggleBtn: document.getElementById("mobileInfoToggleBtn"),
@@ -26,6 +32,19 @@ const el = {
   identityText: document.getElementById("identityText"),
   editModularPromptsBtn: document.getElementById("editModularPromptsBtn"),
   contextCompressionModeHint: document.getElementById("contextCompressionModeHint"),
+  jailbreakContentBtn: document.getElementById("jailbreakContentBtn"),
+  jailbreakContentDialog: document.getElementById("jailbreakContentDialog"),
+  jailbreakContentForm: document.getElementById("jailbreakContentForm"),
+  jailbreakContentProvider: document.getElementById("jailbreakContentProvider"),
+  jailbreakContentPosition: document.getElementById("jailbreakContentPosition"),
+  jailbreakContentText: document.getElementById("jailbreakContentText"),
+  closeJailbreakContentBtn: document.getElementById("closeJailbreakContentBtn"),
+  assistantContinuationBtn: document.getElementById("assistantContinuationBtn"),
+  assistantContinuationDialog: document.getElementById("assistantContinuationDialog"),
+  assistantContinuationForm: document.getElementById("assistantContinuationForm"),
+  assistantContinuationEnabled: document.getElementById("assistantContinuationEnabled"),
+  assistantContinuationText: document.getElementById("assistantContinuationText"),
+  closeAssistantContinuationBtn: document.getElementById("closeAssistantContinuationBtn"),
 
   selectRoleCardBtn: document.getElementById("selectRoleCardBtn"),
   openCreateMenuBtn: document.getElementById("openCreateMenuBtn"),
@@ -41,6 +60,7 @@ const el = {
   wordReplacementsDialog: document.getElementById("wordReplacementsDialog"),
   wordReplacementsForm: document.getElementById("wordReplacementsForm"),
   wordReplacementsEnabled: document.getElementById("wordReplacementsEnabled"),
+  wordReplacementsPrompt: document.getElementById("wordReplacementsPrompt"),
   wordReplacementsList: document.getElementById("wordReplacementsList"),
   addWordReplacementBtn: document.getElementById("addWordReplacementBtn"),
   closeWordReplacementsBtn: document.getElementById("closeWordReplacementsBtn"),
@@ -80,6 +100,7 @@ const el = {
   chatHeaderTitle: document.getElementById("chatHeaderTitle"),
   chatHeaderSubtitle: document.getElementById("chatHeaderSubtitle"),
   conversationContextSelect: document.getElementById("conversationContextSelect"),
+  createConversationContextBtn: document.getElementById("createConversationContextBtn"),
   chatHistoryEdgeBtn: document.getElementById("chatHistoryEdgeBtn"),
   deleteConversationContextBtn: document.getElementById("deleteConversationContextBtn"),
   aiLogs: document.getElementById("aiLogs"),
@@ -195,10 +216,13 @@ const el = {
 
   envSettingsDialog: document.getElementById("envSettingsDialog"),
   envSettingsForm: document.getElementById("envSettingsForm"),
+  envSettingsTabs: document.getElementById("envSettingsTabs"),
   envSettingsFields: document.getElementById("envSettingsFields"),
+  envSettingsExtraBox: document.getElementById("envSettingsExtraBox"),
   envSettingsExtraList: document.getElementById("envSettingsExtraList"),
   addEnvExtraBtn: document.getElementById("addEnvExtraBtn"),
-  envSettingsHint: document.getElementById("envSettingsHint"),
+  envSettingsStatus: document.getElementById("envSettingsStatus"),
+  saveEnvSettingsBtn: document.getElementById("saveEnvSettingsBtn"),
   restartServerBtn: document.getElementById("restartServerBtn"),
   cancelEnvSettingsDialog: document.getElementById("cancelEnvSettingsDialog"),
 
@@ -251,6 +275,7 @@ const el = {
 
 let appState = null;
 let pendingRoleCardStartId = "";
+let changingConversationContext = false;
 let mobilePage = "chat";
 let mobileInfoOpen = false;
 let mobileViewportUpdateFrame = 0;
@@ -277,6 +302,8 @@ let sessionPreviewHistoryLoading = false;
 let conversationHistoryLoadBlockedUntil = 0;
 let sessionPreviewHistoryLoadBlockedUntil = 0;
 let timeTrackingStartPointDraft = null;
+let jailbreakContentDrafts = {};
+let activeJailbreakContentProvider = "deepseek";
 let roleCardCoverImageReadTask = null;
 let coverCropState = null;
 let coverCropConfirmHandler = null;
@@ -424,8 +451,30 @@ const TIME_PERIOD_LABELS = {
   noon: "中午",
   evening: "晚上"
 };
+const ENV_SETTINGS_TABS = [
+  ["chat", "對話 API"],
+  ["model", "大模型 API"],
+  ["proxy", "API Proxy"],
+  ["discord", "Discord"],
+  ["qq", "QQ Bot"],
+  ["novelai", "NovelAI"],
+  ["display", "網頁顯示"],
+  ["advanced", "進階"]
+];
+const API_REASONING_OPTIONS = [
+  ["", "使用 API 預設"],
+  ["none", "關閉"],
+  ["enabled", "開啟"],
+  ["minimal", "極低"],
+  ["low", "低"],
+  ["medium", "中"],
+  ["high", "高"],
+  ["xhigh", "極高"],
+  ["max", "最大"]
+];
 const ENV_FIELD_GROUPS = [
   {
+    tab: "advanced",
     title: "伺服器",
     description: "Port 變更後需要重啟 npm start。",
     fields: [
@@ -439,6 +488,7 @@ const ENV_FIELD_GROUPS = [
     ]
   },
   {
+    tab: "discord",
     title: "Discord Bot",
     description: "不填 Bot Token 時，只會啟動本地網頁管理端。",
     fields: [
@@ -457,7 +507,7 @@ const ENV_FIELD_GROUPS = [
       },
       {
         key: "DISCORD_ALLOWED_USER_ID",
-        label: "指定user only",
+        label: "限指定使用者",
         type: "text",
         placeholder: "Discord User ID",
         help: "選填。設定後只接受這個使用者的 Discord 指令、訊息、編輯與反應。"
@@ -486,6 +536,7 @@ const ENV_FIELD_GROUPS = [
     ]
   },
   {
+    tab: "qq",
     title: "QQ 官方 Bot",
     description: "只處理 QQ 私聊 C2C；不處理群聊、頻道或主動通知。AppID 或 AppSecret 變更後需要重啟。",
     fields: [
@@ -505,7 +556,7 @@ const ENV_FIELD_GROUPS = [
       },
       {
         key: "QQ_ALLOWED_USER_OPENID",
-        label: "指定 OpenID only",
+        label: "限指定 OpenID",
         type: "text",
         autocomplete: "off",
         placeholder: "QQ user_openid",
@@ -514,29 +565,24 @@ const ENV_FIELD_GROUPS = [
     ]
   },
   {
-    title: "對話API",
-    description: "支援 DeepSeek、OpenAI、Gemini、智譜 GLM、OpenRouter 及自訂 OpenAI-compatible API。",
+    tab: "chat",
+    title: "對話 API",
+    description: "正文、助手與聊天圖片共用。各供應商的設定分開保存。",
     fields: [
       {
         key: "CHAT_API_PROVIDER",
-        label: "對話API供應商",
+        label: "供應商",
         type: "select",
-        options: [
-          ["deepseek", "DeepSeek"],
-          ["openai", "OpenAI / ChatGPT"],
-          ["gemini", "Gemini"],
-          ["zhipu", "智譜 GLM / BigModel"],
-          ["openrouter", "OpenRouter"],
-          ["custom", "自訂 OpenAI-compatible"]
-        ],
-        help: "官方供應商使用固定網址；代理或完整 deployment 網址請選自訂。"
+        options: CHAT_API_PROVIDER_OPTIONS,
+        help: "自訂端點請選「自訂 OpenAI-compatible」。"
       },
       {
         key: "CHAT_API_BASE_URL",
         label: "對話 API Base URL",
         type: "text",
+        wide: true,
         placeholder: "留空使用供應商預設",
-        help: "只有自訂供應商可修改；支援一般 Base URL 或包含 /chat/completions 與查詢參數的完整網址。"
+        help: "僅自訂供應商可改；可填 Base URL 或完整 /chat/completions 網址。"
       },
       {
         key: "CHAT_API_OPENROUTER_PROVIDER",
@@ -547,26 +593,17 @@ const ENV_FIELD_GROUPS = [
       },
       {
         key: "CHAT_API_MODEL",
-        label: "API輸出模型",
+        label: "輸出模型",
         type: "text",
         placeholder: "deepseek-v4-pro / gemini-2.5-flash / glm-5.3-flash / gpt-4.1",
-        help: "使用一般 Base URL 時需填寫模型；完整 deployment URL 已包含模型時可留空。正文、補寫和助手使用此設定；大模型可另行設定。"
+        help: "完整 deployment URL 已含模型時可留空。"
       },
       {
         key: "CHAT_API_REASONING_EFFORT",
         label: "思考模式強度",
         type: "select",
-        options: [
-          ["", "使用 API 預設"],
-          ["none", "關閉（使用溫度）"],
-          ["minimal", "極低"],
-          ["low", "低"],
-          ["medium", "中"],
-          ["high", "高"],
-          ["xhigh", "極高"],
-          ["max", "最大"]
-        ],
-        help: "依供應商與模型能力控制思考；只有支援關閉的模型才可選擇關閉。關閉後會使用溫度，並不附帶使用者自訂補充。"
+        options: API_REASONING_OPTIONS,
+        help: "只顯示目前模型支援的選項；關閉思考時不附帶使用者自訂補充。"
       },
       {
         key: "CHAT_API_REQUEST_TIMEOUT_MS",
@@ -599,7 +636,7 @@ const ENV_FIELD_GROUPS = [
           ["max_tokens", "max_tokens"],
           ["max_completion_tokens", "max_completion_tokens"]
         ],
-        help: "大多數 OpenAI-compatible API 使用 max_tokens；部分 OpenAI 新模型可改用 max_completion_tokens。"
+        help: "OpenAI 官方供應商會自動使用 max_completion_tokens；其他 OpenAI-compatible API 依這裡選擇。"
       },
       {
         key: "CHAT_API_TEMPERATURE",
@@ -608,120 +645,44 @@ const ENV_FIELD_GROUPS = [
         placeholder: "0.5",
         min: "0",
         max: "2",
-        step: "0.1",
+        step: "any",
         inputMode: "decimal",
-        help: "選填，可設定 0 至 2（支援 0.1 等小數）。DeepSeek 只有關閉思考模式時才會套用；留空時一般對話使用 0.5，寫卡助手使用 0.9。"
+        help: "留空時正文用 0.5；寫卡助手沿用 0.9。"
       }
     ]
   },
   {
+    tab: "model",
     title: "大模型 API",
-    description: "所有大模型共用，可獨立於正文 API 設定。",
+    description: "標準壓縮、自訂大模型與跑圖提示詞共用。",
     fields: [
-      { key: "CHAT_MODEL_API_MODE", label: "大模型 API 來源", type: "select", options: [["main", "使用對話 API"], ["specialist", "使用獨立大模型 API"]] },
-      { key: "CHAT_MODEL_API_PROVIDER", label: "大模型 API 供應商", type: "select", options: [["deepseek", "DeepSeek"], ["openai", "OpenAI / ChatGPT"], ["gemini", "Gemini"], ["zhipu", "智譜 GLM / BigModel"], ["openrouter", "OpenRouter"], ["custom", "自訂 OpenAI-compatible"]] },
-      { key: "CHAT_MODEL_API_BASE_URL", label: "大模型 API Base URL", type: "text", placeholder: "留空使用供應商預設", help: "自訂供應商可填一般 Base URL 或完整 deployment URL。" },
+      { key: "CHAT_MODEL_API_MODE", label: "大模型 API 來源", type: "select", wide: true, options: [["main", "使用對話 API"], ["specialist", "使用獨立大模型 API"]] },
+      { key: "CHAT_MODEL_API_PROVIDER", label: "大模型 API 供應商", type: "select", options: CHAT_API_PROVIDER_OPTIONS },
+      { key: "CHAT_MODEL_API_BASE_URL", label: "大模型 API Base URL", type: "text", wide: true, placeholder: "留空使用供應商預設", help: "自訂供應商可填一般 Base URL 或完整 deployment URL。" },
       { key: "CHAT_MODEL_API_OPENROUTER_PROVIDER", label: "OpenRouter 推理供應商", type: "select", options: [["", "自動路由"]] },
       { key: "CHAT_MODEL_API_MODEL", label: "大模型 API 模型", type: "text", help: "完整 deployment URL 已包含模型時可留空。" },
-      { key: "CHAT_MODEL_API_REASONING_EFFORT", label: "大模型思考模式強度", type: "select", options: [["", "使用 API 預設"], ["none", "關閉（使用溫度）"], ["minimal", "極低"], ["low", "低"], ["medium", "中"], ["high", "高"], ["xhigh", "極高"], ["max", "最大"]] },
-      { key: "CHAT_MODEL_API_TEMPERATURE", label: "大模型溫度", type: "number", min: "0", max: "2", step: "0.1", inputMode: "decimal", help: "思考開啟時保留設定，但不送出溫度。" },
+      { key: "CHAT_MODEL_API_REASONING_EFFORT", label: "大模型思考模式強度", type: "select", options: API_REASONING_OPTIONS, help: "只顯示目前模型支援的選項。" },
+      { key: "CHAT_MODEL_API_REQUEST_TIMEOUT_MS", label: "大模型 API 請求逾時", type: "number", placeholder: "600000", help: "單位毫秒，只套用此供應商的大模型呼叫。" },
+      { key: "CHAT_MODEL_API_RETRY_COUNT", label: "大模型 API 失敗重試次數", type: "number", placeholder: "3", min: "0", max: "20", step: "1" },
+      { key: "CHAT_MODEL_API_MAX_TOKENS", label: "大模型輸出 token 上限", type: "number", placeholder: "32000" },
+      { key: "CHAT_MODEL_API_MAX_TOKENS_PARAM", label: "大模型輸出 token 參數", type: "select", options: [["max_tokens", "max_tokens"], ["max_completion_tokens", "max_completion_tokens"]] },
+      { key: "CHAT_MODEL_API_TEMPERATURE", label: "大模型溫度", type: "number", min: "0", max: "2", step: "any", inputMode: "decimal", help: "留空時使用供應商預設。" },
       { key: "CHAT_MODEL_API_KEY", label: "大模型 API Key", type: "password", autocomplete: "off", help: "只保存於本機 .env 與 data/environment.env。" }
     ]
   },
   {
-    title: "圖片處理 API",
-    description: "可讓獨立的圖片模型先把附件轉成文字描述，再交給目前選用的主要模型。",
-    fields: [
-      {
-        key: "CHAT_IMAGE_INPUT_MODE",
-        label: "圖片輸入方式",
-        type: "select",
-        options: [
-          ["main", "主要模型直接處理"],
-          ["specialist", "專用圖片模型"]
-        ],
-        help: "既有設定預設為主要模型。專用模式下，主要模型只收到圖片辨識文字，不會收到原圖。"
-      },
-      {
-        key: "CHAT_IMAGE_API_PROVIDER",
-        label: "圖片 API 供應商",
-        type: "select",
-        options: [
-          ["deepseek", "DeepSeek"],
-          ["openai", "OpenAI / ChatGPT"],
-          ["gemini", "Gemini"],
-          ["zhipu", "智譜 GLM / BigModel"],
-          ["openrouter", "OpenRouter"],
-          ["custom", "自訂 OpenAI-compatible"]
-        ],
-        help: "官方供應商使用固定網址；圖片 API 使用獨立 Key，不使用對話 Key 分頁。"
-      },
-      {
-        key: "CHAT_IMAGE_API_BASE_URL",
-        label: "圖片 API Base URL",
-        type: "text",
-        placeholder: "留空使用供應商預設",
-        help: "只有自訂供應商可修改；支援一般 Base URL 或包含 /chat/completions 與查詢參數的完整網址。"
-      },
-      {
-        key: "CHAT_IMAGE_API_OPENROUTER_PROVIDER",
-        label: "OpenRouter 圖片推理供應商",
-        type: "select",
-        options: [["", "自動路由"]],
-        help: "獨立於對話 API；指定後只使用該供應商。"
-      },
-      {
-        key: "CHAT_IMAGE_API_MODEL",
-        label: "圖片處理模型",
-        type: "text",
-        placeholder: "gpt-4.1-mini / glm-5.3-flash",
-        help: "必須是能讀取圖片的模型；完整 deployment URL 已包含模型時可留空。"
-      },
-      {
-        key: "CHAT_IMAGE_API_REASONING_EFFORT",
-        label: "圖片模型思考模式強度",
-        type: "select",
-        options: [
-          ["", "使用 API 預設"],
-          ["none", "關閉（使用溫度）"],
-          ["minimal", "極低"],
-          ["low", "低"],
-          ["medium", "中"],
-          ["high", "高"],
-          ["xhigh", "極高"],
-          ["max", "最大"]
-        ],
-        help: "只控制圖片理解模型；依供應商與模型能力送出思考設定。DeepSeek 留空時使用高強度。"
-      },
-      {
-        key: "CHAT_IMAGE_API_TEMPERATURE",
-        label: "圖片模型溫度",
-        type: "number",
-        placeholder: "0.5",
-        min: "0",
-        max: "2",
-        step: "0.1",
-        inputMode: "decimal",
-        help: "範圍 0 至 2。關閉思考或使用不受控的 API 預設時才會送出；思考開啟時保留內容但不生效。"
-      },
-      {
-        key: "CHAT_IMAGE_API_KEY",
-        label: "圖片處理 API Key",
-        type: "password",
-        autocomplete: "off",
-        help: "專用圖片模型的 Key，只保存在本機 .env 與 data/environment.env。"
-      }
-    ]
-  },
-  {
-    title: "API 計價",
-    description: "上游實際費用優先；自訂單價及官方牌價均為估算，不代表平台帳單。",
-    fields: [{ key: "API_PRICING_OVERRIDES", label: "自訂單價（每百萬 tokens）", type: "pricing" }]
-  },
-  {
+    tab: "proxy",
     title: "API Proxy",
-    description: "套用到對話、圖片處理、NovelAI 及模型清單。Discord／QQ Bot 連線不套用。",
+    description: "套用到對話、大模型、NovelAI 及模型清單。Discord／QQ Bot 連線不套用。",
     fields: [
+      {
+        key: "API_PROXY_ENABLED",
+        label: "啟用 API Proxy",
+        type: "toggle",
+        wide: true,
+        defaultChecked: true,
+        help: "關閉時所有 API 改用直連；Proxy 網址與認證內容會保留。"
+      },
       {
         key: "API_PROXY_URL",
         label: "Proxy 網址",
@@ -745,6 +706,7 @@ const ENV_FIELD_GROUPS = [
     ]
   },
   {
+    tab: "display",
     title: "網頁顯示",
     description: "控制本地網頁對話面板的名字與頭像。名字可使用 {{user}} 與 {{chur}}。",
     fields: [
@@ -792,6 +754,7 @@ const ENV_FIELD_GROUPS = [
     ]
   },
   {
+    tab: "novelai",
     title: "NovelAI 跑圖",
     description: "NovelAI API Token 只會存在本地 .env，由後端代為呼叫圖片 API。",
     fields: [
@@ -826,6 +789,7 @@ const ENV_FIELD_GROUPS = [
     ]
   },
   {
+    tab: "advanced",
     title: "回覆行為",
     fields: [
       {
@@ -857,7 +821,9 @@ const ENV_ALIAS_KEYS = {
 const ENV_KNOWN_KEYS = new Set(ENV_FIELD_GROUPS.flatMap((group) => group.fields.map((field) => field.key)));
 Object.keys(ENV_ALIAS_KEYS).forEach((key) => ENV_KNOWN_KEYS.add(key));
 Object.values(ENV_ALIAS_KEYS).flat().forEach((key) => ENV_KNOWN_KEYS.add(key));
+getChatApiProviderManagedEnvKeys().forEach((key) => ENV_KNOWN_KEYS.add(key));
 const ENV_DROPPED_KEYS = new Set([
+  "API_PRICING_OVERRIDES",
   "AI_REPLY_LENGTH_RULE",
   "DEEPSEEK_MODEL",
   "DEEPSEEK_BASE_URL",
@@ -871,11 +837,16 @@ const ENV_DROPPED_KEYS = new Set([
   "CHARACTER_CARD_CREATION_ASSISTANT_PROMPT",
   "CONTEXT_COMPRESSION_PROMPT"
 ]);
+function isDroppedEnvKey(key = "") {
+  return ENV_DROPPED_KEYS.has(key) || key === "CHAT_IMAGE_INPUT_MODE" || key.startsWith("CHAT_IMAGE_API_");
+}
 const uiLanguageController = createUiLanguageController({
   initialLanguage: readStoredUiLanguage()
 });
 let activeChatApiProviderSetting = "deepseek";
 let chatApiProviderDrafts = {};
+let activeModelApiProviderSetting = "deepseek";
+let modelApiProviderDrafts = {};
 
 function getUiLanguageText(traditionalText = "") {
   return uiLanguageController.translate(traditionalText);
@@ -2077,6 +2048,7 @@ function formatEnvValue(value = "") {
 }
 
 function getEnvFieldValue(parsedEnv, key) {
+  if (key === "API_PROXY_ENABLED" && !Object.prototype.hasOwnProperty.call(parsedEnv, key)) return "1";
   if (key === "CHAT_API_RETRY_COUNT" && !String(parsedEnv[key] ?? "").trim()) return "3";
   if (Object.prototype.hasOwnProperty.call(parsedEnv, key)) {
     return parsedEnv[key];
@@ -2092,77 +2064,128 @@ function getEnvFieldValue(parsedEnv, key) {
   return "";
 }
 
+const API_PROVIDER_DRAFT_UI_FIELDS = Object.freeze({
+  key: "KEY",
+  model: "MODEL",
+  baseUrl: "BASE_URL",
+  openrouterProvider: "OPENROUTER_PROVIDER",
+  reasoningEffort: "REASONING_EFFORT",
+  requestTimeoutMs: "REQUEST_TIMEOUT_MS",
+  retryCount: "RETRY_COUNT",
+  maxTokens: "MAX_TOKENS",
+  maxTokensParam: "MAX_TOKENS_PARAM",
+  temperature: "TEMPERATURE"
+});
+
+function getApiProviderDraftContext(prefix) {
+  if (prefix === "CHAT_MODEL_API") {
+    return { activeProvider: activeModelApiProviderSetting, drafts: modelApiProviderDrafts };
+  }
+  return { activeProvider: activeChatApiProviderSetting, drafts: chatApiProviderDrafts };
+}
+
+function setApiProviderDraftContext(prefix, activeProvider, drafts) {
+  if (prefix === "CHAT_MODEL_API") {
+    activeModelApiProviderSetting = activeProvider;
+    modelApiProviderDrafts = drafts;
+  } else {
+    activeChatApiProviderSetting = activeProvider;
+    chatApiProviderDrafts = drafts;
+  }
+}
+
+function getApiProviderDraftInput(prefix, property) {
+  if (prefix === "CHAT_API" && property === "key") {
+    return document.getElementById("chatApiPrimaryKeyInput");
+  }
+  const suffix = API_PROVIDER_DRAFT_UI_FIELDS[property];
+  return suffix ? document.getElementById(`envField_${prefix}_${suffix}`) : null;
+}
+
+function getApiProviderDraftDefault(property) {
+  if (property === "requestTimeoutMs") return "600000";
+  if (property === "retryCount") return "3";
+  if (property === "maxTokensParam") return "max_tokens";
+  return "";
+}
+
+function saveCurrentApiProviderDraft(prefix = "CHAT_API") {
+  const { activeProvider, drafts } = getApiProviderDraftContext(prefix);
+  const provider = normalizeChatApiProviderSetting(activeProvider);
+  const currentDraft = drafts[provider] || {};
+  const nextDraft = { ...currentDraft };
+  for (const property of Object.keys(API_PROVIDER_DRAFT_UI_FIELDS)) {
+    nextDraft[property] = getApiProviderDraftInput(prefix, property)?.value || "";
+  }
+  drafts[provider] = nextDraft;
+}
+
 function saveCurrentChatApiProviderDraft() {
-  const provider = normalizeChatApiProviderSetting(activeChatApiProviderSetting);
-  const currentDraft = chatApiProviderDrafts[provider] || {};
-  chatApiProviderDrafts[provider] = {
-    ...currentDraft,
-    key: document.getElementById("chatApiPrimaryKeyInput")?.value || "",
-    model: document.getElementById("envField_CHAT_API_MODEL")?.value || "",
-    baseUrl: document.getElementById("envField_CHAT_API_BASE_URL")?.value || ""
-  };
+  saveCurrentApiProviderDraft("CHAT_API");
 }
 
 function syncChatApiReasoningField() {
-  const provider = normalizeChatApiProviderSetting(activeChatApiProviderSetting);
-  const input = document.getElementById("envField_CHAT_API_REASONING_EFFORT");
-  const model = document.getElementById("envField_CHAT_API_MODEL")?.value || "";
-  if (!input) {
-    return;
+  syncApiGenerationFields("CHAT_API", activeChatApiProviderSetting);
+}
+
+function syncApiGenerationFields(prefix, provider, enabled = true) {
+  const model = document.getElementById(`envField_${prefix}_MODEL`)?.value || "";
+  const reasoning = document.getElementById(`envField_${prefix}_REASONING_EFFORT`);
+  const temperature = document.getElementById(`envField_${prefix}_TEMPERATURE`);
+  const efforts = getChatApiReasoningEfforts(provider, model);
+  if (reasoning) {
+    if (enabled && provider === "zhipu") reasoning.value = normalizeGlmModelEffort(model, reasoning.value);
+    for (const option of reasoning.options) {
+      if (!option.value) option.textContent = provider === "deepseek" ? "使用 API 預設（高）"
+        : provider === "qwen" && efforts.includes("xhigh") && !efforts.includes("high") ? "使用 API 預設（極高）"
+          : "使用 API 預設";
+      const supported = !option.value || efforts.includes(option.value);
+      option.disabled = option.hidden = !supported;
+      if (enabled && !supported && reasoning.value === option.value) reasoning.value = "";
+    }
+    reasoning.disabled = !enabled || efforts.length === 0;
+    reasoning.closest(".env-field")?.classList.toggle("is-disabled", reasoning.disabled);
   }
-  const canDisable = canDisableChatApiReasoning(provider, model);
-  const strengths = provider === "gemini" ? getGeminiReasoningEfforts(model)
-    : provider === "deepseek" || (provider === "zhipu" && /^glm-5[.]([2-9]|\d{2,})(?:-|$)/iu.test(model))
-      ? ["low", "high", "max"] : [];
-  const supportsStrength = strengths.length > 0;
-  const defaultOption = Array.from(input.options || []).find((option) => option.value === "");
-  if (defaultOption) {
-    defaultOption.textContent = provider === "deepseek"
-      ? "使用預設（DeepSeek：高）"
-      : provider === "zhipu"
-        ? "使用 API 預設（GLM）"
-        : "使用 API 預設";
-  }
-  const noneOption = Array.from(input.options || []).find((option) => option.value === "none");
-  if (noneOption) {
-    noneOption.disabled = !canDisable;
-    noneOption.hidden = !canDisable;
-    if (!canDisable && input.value === "none") {
-      input.value = "";
+  if (temperature) {
+    const range = getChatApiTemperatureRange(provider, model, reasoning?.value || "");
+    temperature.disabled = !enabled || !range;
+    temperature.closest(".env-field")?.classList.toggle("is-disabled", temperature.disabled);
+    const help = document.getElementById(`${temperature.id}_help`);
+    if (help) {
+      if (range) {
+        const [min, max] = range;
+        const rangeText = max === 2 - Number.EPSILON ? `${min} 至小於 2` : `${min}–${max}`;
+        help.textContent = `有效範圍 ${rangeText}。${prefix === "CHAT_API" ? "一般對話留空用 0.5（受有效範圍限制）。" : "留空採用供應商預設。"}`;
+      } else {
+        help.textContent = "此模型或思考模式不採用自訂溫度。";
+      }
     }
   }
-  Array.from(input.options || []).forEach((option) => {
-    if (!["minimal", "low", "medium", "high", "xhigh", "max"].includes(option.value)) {
-      return;
+}
+
+function showApiProviderDraft(prefix, provider) {
+  const normalizedProvider = normalizeChatApiProviderSetting(provider);
+  const context = getApiProviderDraftContext(prefix);
+  setApiProviderDraftContext(prefix, normalizedProvider, context.drafts);
+  const draft = context.drafts[normalizedProvider] || {};
+  for (const property of Object.keys(API_PROVIDER_DRAFT_UI_FIELDS)) {
+    const input = getApiProviderDraftInput(prefix, property);
+    if (!input) continue;
+    const value = draft[property] || getApiProviderDraftDefault(property);
+    if (input.tagName === "SELECT" && property === "openrouterProvider" && value && !Array.from(input.options).some((option) => option.value === value)) {
+      input.add(new Option(value, value));
     }
-    const supported = strengths.includes(option.value);
-    option.disabled = !supported;
-    option.hidden = !supported;
-    if (!supported && input.value === option.value) {
-      input.value = "";
-    }
-  });
-  input.disabled = !canDisable && !supportsStrength;
+    input.value = value;
+  }
+  syncApiBaseUrlField(prefix, normalizedProvider);
+  clearApiModelList(prefix);
+  clearApiEndpointPrices(prefix);
+  if (prefix === "CHAT_MODEL_API") syncModelApiFields();
+  else syncChatApiReasoningField();
 }
 
 function showChatApiProviderDraft(provider) {
-  activeChatApiProviderSetting = normalizeChatApiProviderSetting(provider);
-  const draft = chatApiProviderDrafts[activeChatApiProviderSetting] || {};
-  const modelInput = document.getElementById("envField_CHAT_API_MODEL");
-  const baseUrlInput = document.getElementById("envField_CHAT_API_BASE_URL");
-  if (modelInput) {
-    modelInput.value = draft.model || "";
-  }
-  if (baseUrlInput) {
-    baseUrlInput.value = draft.baseUrl || "";
-  }
-  syncApiBaseUrlField("CHAT_API", activeChatApiProviderSetting);
-  clearApiModelList("CHAT_API");
-  const keyInput = document.getElementById("chatApiPrimaryKeyInput");
-  if (keyInput) {
-    keyInput.value = draft.key || "";
-  }
-  syncChatApiReasoningField();
+  showApiProviderDraft("CHAT_API", provider);
 }
 
 function renderEnvImagePreview(preview, value = "", emptyText = "未設定頭像") {
@@ -2188,7 +2211,7 @@ function renderEnvImagePreview(preview, value = "", emptyText = "未設定頭像
 
 function createEnvImageField(field, parsedEnv) {
   const wrapper = document.createElement("div");
-  wrapper.className = "env-field env-field-wide env-image-field";
+  wrapper.className = `env-field env-image-field${field.crop === false ? " env-field-wide env-background-field" : ""}`;
 
   const title = document.createElement("span");
   title.className = "env-field-title";
@@ -2283,107 +2306,18 @@ function createEnvImageField(field, parsedEnv) {
   return wrapper;
 }
 
-function createEnvPricingField(field, parsedEnv) {
-  const raw = getEnvFieldValue(parsedEnv, field.key) || "[]";
-  let entries;
-  try {
-    entries = JSON.parse(raw);
-    if (!Array.isArray(entries) || entries.length > 100) throw new Error("invalid prices");
-  } catch {
-    return createEnvField({ ...field, type: "textarea", help: "單價 JSON 無效，請修正為有效陣列；留空可清除自訂單價。" }, parsedEnv);
-  }
-  const wrapper = document.createElement("div");
-  wrapper.className = "env-field env-field-wide";
-  const title = document.createElement("span");
-  title.className = "env-field-title";
-  title.textContent = field.label;
-  const storage = document.createElement("input");
-  storage.type = "hidden";
-  storage.dataset.envKey = field.key;
-  storage.value = raw;
-  const viewport = document.createElement("div");
-  viewport.className = "api-price-editor";
-  const table = document.createElement("table");
-  table.className = "api-price-table";
-  const head = table.createTHead().insertRow();
-  for (const label of ["供應商", "精確模型 ID", "OpenRouter 端點／自訂 API 網址", "幣種", "輸入", "快取讀取", "輸出", ""]) {
-    const cell = document.createElement("th");
-    cell.textContent = label;
-    head.appendChild(cell);
-  }
-  const tbody = table.createTBody();
-  const serialize = () => {
-    storage.value = JSON.stringify([...tbody.rows].map(row => Object.fromEntries(
-      [...row.querySelectorAll("[data-price-field]")].map(input => [input.dataset.priceField, input.value])
-    )));
-  };
-  const addRow = (entry = {}) => {
-    const row = tbody.insertRow();
-    for (const [key, label, choices] of [
-      ["provider", "供應商", [["deepseek", "DeepSeek"], ["openai", "OpenAI"], ["gemini", "Gemini"], ["zhipu", "GLM"], ["openrouter", "OpenRouter"], ["custom", "自訂"]]],
-      ["model", "精確模型 ID"], ["endpoint", "OpenRouter 端點／自訂 API 網址"],
-      ["currency", "幣種", ["USD", "CNY", "HKD", "EUR", "JPY", "TWD"].map(value => [value, value])],
-      ["inputCacheMissPerMillion", "輸入單價"], ["inputCacheHitPerMillion", "快取讀取單價"], ["outputPerMillion", "輸出單價"]
-    ]) {
-      const input = document.createElement(choices ? "select" : "input");
-      if (choices) {
-        for (const [value, text] of choices) input.add(new Option(text, value));
-        if (key === "currency" && entry?.currency && !choices.some(([value]) => value === entry.currency)) input.add(new Option(entry.currency, entry.currency));
-      } else {
-        input.type = key.endsWith("PerMillion") ? "number" : "text";
-      }
-      input.dataset.priceField = key;
-      input.setAttribute("aria-label", label);
-      if (input.type === "number") {
-        input.min = "0";
-        input.max = "1000000000";
-        input.step = "any";
-        input.required = key !== "inputCacheHitPerMillion";
-      }
-      input.value = entry?.[key] ?? (key === "provider" ? "custom" : key === "currency" ? "USD" : "");
-      row.insertCell().appendChild(input);
-      input.addEventListener("input", serialize);
-      input.addEventListener("change", serialize);
-    }
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "secondary";
-    remove.textContent = "×";
-    remove.title = "刪除單價";
-    remove.setAttribute("aria-label", "刪除單價");
-    remove.addEventListener("click", () => { row.remove(); serialize(); });
-    row.insertCell().appendChild(remove);
-  };
-  entries.forEach(addRow);
-  const add = document.createElement("button");
-  add.type = "button";
-  add.className = "secondary";
-  add.textContent = "新增單價";
-  add.addEventListener("click", () => { addRow(); serialize(); });
-  const hint = document.createElement("span");
-  hint.className = "env-field-help";
-  hint.textContent = "單價按供應商、模型與端點分開；自訂 API 請填完整 /chat/completions 網址。快取單價留空表示未知，明確填 0 才是免費。";
-  viewport.appendChild(table);
-  wrapper.append(title, storage, viewport, add, hint);
-  return wrapper;
-}
-
 function createEnvField(field, parsedEnv) {
-  if (field.type === "pricing") return createEnvPricingField(field, parsedEnv);
   if (field.type === "image") {
     return createEnvImageField(field, parsedEnv);
   }
 
-  const isApiModel = ["CHAT_API_MODEL", "CHAT_IMAGE_API_MODEL", "CHAT_MODEL_API_MODEL"].includes(field.key);
-  const wrapper = document.createElement(isApiModel ? "div" : "label");
-  wrapper.className = `env-field env-field-${field.type === "textarea" || isApiModel ? "wide" : "normal"}`;
+  const isApiModel = ["CHAT_API_MODEL", "CHAT_MODEL_API_MODEL"].includes(field.key);
+  const wrapper = document.createElement("div");
+  wrapper.className = `env-field${field.wide || field.type === "textarea" || isApiModel ? " env-field-wide" : ""}`;
 
-  const title = document.createElement(isApiModel ? "label" : "span");
+  const title = document.createElement("label");
   title.className = "env-field-title";
   title.textContent = field.label;
-  if (isApiModel) {
-    title.htmlFor = `envField_${field.key}`;
-  }
 
   const keyLabel = document.createElement("code");
   keyLabel.className = "env-field-key";
@@ -2395,12 +2329,22 @@ function createEnvField(field, parsedEnv) {
       ? document.createElement("select")
       : document.createElement("input");
   input.dataset.envKey = field.key;
-  input.id = `envField_${field.key}`;
+  input.id = field.id || `envField_${field.key}`;
+  title.htmlFor = input.id;
   input.name = field.key;
   input.placeholder = field.placeholder || "";
   input.spellcheck = false;
 
-  if (field.type === "textarea") {
+  if (field.type === "toggle") {
+    const currentValue = String(getEnvFieldValue(parsedEnv, field.key)).trim().toLowerCase();
+    input.type = "checkbox";
+    input.setAttribute("role", "switch");
+    input.checked = currentValue
+      ? !["0", "false", "off", "no"].includes(currentValue)
+      : field.defaultChecked === true;
+    input.value = "1";
+    wrapper.classList.add("env-field-toggle");
+  } else if (field.type === "textarea") {
     input.rows = field.rows || 4;
     input.value = getEnvFieldValue(parsedEnv, field.key);
   } else if (field.type === "select") {
@@ -2411,6 +2355,11 @@ function createEnvField(field, parsedEnv) {
       option.textContent = label;
       input.appendChild(option);
     });
+    if (field.options === CHAT_API_PROVIDER_OPTIONS && currentValue && !field.options.some(([provider]) => provider === currentValue)) {
+      const legacy = new Option(getUiLanguageText("既有設定（舊供應商）"), currentValue);
+      legacy.hidden = legacy.disabled = true;
+      input.add(legacy);
+    }
     if (field.key.endsWith("_OPENROUTER_PROVIDER") && currentValue) {
       input.add(new Option(currentValue, currentValue));
     }
@@ -2486,7 +2435,9 @@ function createEnvField(field, parsedEnv) {
   if (field.help) {
     const help = document.createElement("span");
     help.className = "env-field-help";
+    help.id = `${input.id}_help`;
     help.textContent = field.help;
+    input.setAttribute("aria-describedby", help.id);
     wrapper.appendChild(help);
   }
 
@@ -2500,6 +2451,7 @@ function createEnvExtraRow(entry = {}) {
   const keyInput = document.createElement("input");
   keyInput.type = "text";
   keyInput.placeholder = "KEY";
+  keyInput.setAttribute("aria-label", "變數名稱");
   keyInput.value = entry.key || "";
   keyInput.dataset.envExtraKey = "true";
   keyInput.spellcheck = false;
@@ -2507,6 +2459,7 @@ function createEnvExtraRow(entry = {}) {
   const valueInput = document.createElement("input");
   valueInput.type = "text";
   valueInput.placeholder = "value";
+  valueInput.setAttribute("aria-label", "變數值");
   valueInput.value = entry.value || "";
   valueInput.dataset.envExtraValue = "true";
   valueInput.spellcheck = false;
@@ -2530,86 +2483,93 @@ function renderEnvExtraRows(entries = []) {
 }
 
 
-function createChatApiPrimaryKeyField(value = "") {
-  const field = document.createElement("label");
-  field.className = "chat-api-key-field chat-api-primary-key-field";
-  const heading = document.createElement("span");
-  heading.className = "chat-api-key-field-heading";
-  const title = document.createElement("span");
-  title.className = "env-field-title";
-  title.textContent = "對話 API Key";
-  const keyLabel = document.createElement("code");
-  keyLabel.className = "env-field-key";
-  keyLabel.textContent = "CHAT_API_KEY";
-  const input = document.createElement("input");
-  input.id = "chatApiPrimaryKeyInput";
-  input.type = "password";
-  input.autocomplete = "off";
-  input.spellcheck = false;
-  input.value = value;
-  input.dataset.envKey = "CHAT_API_KEY";
-  heading.append(title, keyLabel);
-  field.append(heading, input);
-  return field;
-}
-
-
-function createChatApiTestControls() {
+function createChatApiTestControls(isModelApi) {
   const row = document.createElement("div");
   row.className = "env-test-row";
 
   const button = document.createElement("button");
   button.type = "button";
-  button.id = "testChatApiConnectionBtn";
+  button.id = isModelApi ? "testModelApiConnectionBtn" : "testChatApiConnectionBtn";
   button.className = "secondary";
   button.textContent = "測試連接";
 
   const status = document.createElement("span");
-  status.id = "chatApiTestStatus";
+  status.id = isModelApi ? "modelApiTestStatus" : "chatApiTestStatus";
   status.className = "env-test-status";
+  status.setAttribute("role", "status");
   status.textContent = "尚未測試";
 
   row.append(button, status);
   return row;
 }
 
-function createChatImageApiTestControls() {
-  const row = document.createElement("div");
-  row.className = "env-test-row";
-
-  const button = document.createElement("button");
-  button.type = "button";
-  button.id = "testChatImageApiConnectionBtn";
-  button.className = "secondary";
-  button.textContent = "測試圖片讀取";
-
-  const status = document.createElement("span");
-  status.id = "chatImageApiTestStatus";
-  status.className = "env-test-status";
-  status.textContent = "尚未測試";
-
-  row.append(button, status);
-  return row;
+function getApiProviderDraftFormValues(prefix, draft = {}) {
+  return Object.fromEntries(Object.entries(API_PROVIDER_DRAFT_UI_FIELDS).map(([property, suffix]) => [
+    `${prefix}_${suffix}`,
+    draft[property] || getApiProviderDraftDefault(property)
+  ]));
 }
 
-function renderEnvSettingsForm(content = "") {
+function selectEnvSettingsTab(tabId) {
+  const panel = document.getElementById(`envPanel_${tabId}`);
+  if (!panel) return;
+  for (const button of el.envSettingsTabs.children) {
+    const active = button.dataset.envSettingsTab === tabId;
+    button.tabIndex = active ? 0 : -1;
+    button.setAttribute("aria-selected", String(active));
+  }
+  for (const item of el.envSettingsFields.children) item.hidden = item !== panel;
+  el.envSettingsFields.scrollTop = 0;
+}
+
+function setEnvSettingsStatus(message = "", type = "") {
+  el.envSettingsStatus.textContent = message;
+  el.envSettingsStatus.className = `env-test-status${type ? ` ${type}` : ""}`;
+}
+
+function renderEnvSettingsForm(content = "", activeTab = "chat") {
   if (!el.envSettingsFields) {
     return;
   }
 
   const { parsed, orderedEntries } = parseEnvContent(content);
   const providerState = createChatApiProviderDrafts(parsed);
-  activeChatApiProviderSetting = providerState.activeProvider;
-  chatApiProviderDrafts = providerState.drafts;
+  setApiProviderDraftContext("CHAT_API", providerState.activeProvider, providerState.drafts);
   const activeDraft = chatApiProviderDrafts[activeChatApiProviderSetting] || {};
+  const modelProviderState = createSpecialistApiProviderDrafts(parsed, "CHAT_MODEL_API");
+  setApiProviderDraftContext("CHAT_MODEL_API", modelProviderState.activeProvider, modelProviderState.drafts);
+  const activeModelDraft = modelApiProviderDrafts[activeModelApiProviderSetting] || {};
   const formEnv = {
     ...parsed,
+    ...getApiProviderDraftFormValues("CHAT_API", activeDraft),
+    ...getApiProviderDraftFormValues("CHAT_MODEL_API", activeModelDraft),
+    CHAT_API_KEY: activeDraft.key || "",
     CHAT_API_PROVIDER: activeChatApiProviderSetting,
-    CHAT_API_MODEL: activeDraft.model || "",
-    CHAT_API_BASE_URL: activeDraft.baseUrl || "",
-    CHAT_API_REASONING_EFFORT: resolveChatApiReasoningEffort(parsed, activeChatApiProviderSetting)
+    CHAT_MODEL_API_PROVIDER: activeModelApiProviderSetting,
+    CHAT_API_REASONING_EFFORT: activeDraft.reasoningEffort || resolveChatApiReasoningEffort(parsed, activeChatApiProviderSetting)
   };
-  el.envSettingsFields.innerHTML = "";
+  if (!el.envSettingsTabs.children.length) {
+    for (const [id, label] of ENV_SETTINGS_TABS) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.id = `envTab_${id}`;
+      button.dataset.envSettingsTab = id;
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-controls", `envPanel_${id}`);
+      button.textContent = label;
+      el.envSettingsTabs.append(button);
+    }
+  }
+
+  const panels = new Map(ENV_SETTINGS_TABS.map(([id]) => {
+    const panel = document.createElement("div");
+    panel.id = `envPanel_${id}`;
+    panel.className = "env-settings-panel";
+    panel.tabIndex = 0;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", `envTab_${id}`);
+    return [id, panel];
+  }));
 
   ENV_FIELD_GROUPS.forEach((group) => {
     const section = document.createElement("section");
@@ -2628,36 +2588,54 @@ function renderEnvSettingsForm(content = "") {
 
     const grid = document.createElement("div");
     grid.className = "env-grid";
-    group.fields.forEach((field) => grid.appendChild(createEnvField(field, formEnv)));
+    const isChatApi = group.tab === "chat";
+    const isModelApi = group.tab === "model";
+    const apiPrefix = isChatApi ? "CHAT_API" : isModelApi ? "CHAT_MODEL_API" : "";
+    const generationStart = apiPrefix ? group.fields.findIndex((field) => field.key === `${apiPrefix}_REASONING_EFFORT`) : -1;
+    const connectionFields = generationStart < 0 ? group.fields : group.fields.slice(0, generationStart);
+    for (const field of connectionFields) {
+      grid.append(createEnvField(field, formEnv));
+      if (apiPrefix && field.key === `${apiPrefix}_PROVIDER`) {
+        const keyField = isChatApi
+          ? { key: "CHAT_API_KEY", id: "chatApiPrimaryKeyInput", label: "對話 API Key", type: "password", autocomplete: "off" }
+          : group.fields.find((item) => item.key === "CHAT_MODEL_API_KEY");
+        grid.append(createEnvField(keyField, formEnv));
+      }
+    }
     section.appendChild(grid);
-    if (group.title === "對話API") {
-      section.appendChild(createChatApiPrimaryKeyField(activeDraft.key));
-      section.appendChild(createChatApiTestControls());
+    if (generationStart >= 0) {
+      const generationTitle = document.createElement("h5");
+      generationTitle.textContent = "生成參數";
+      const generationGrid = document.createElement("div");
+      generationGrid.className = "env-grid";
+      for (const field of group.fields.slice(generationStart)) {
+        if (field.key !== `${apiPrefix}_KEY`) generationGrid.append(createEnvField(field, formEnv));
+      }
+      section.append(createChatApiTestControls(isModelApi), generationTitle, generationGrid);
     }
-    if (group.title === "圖片處理 API") {
-      section.appendChild(createChatImageApiTestControls());
-    }
-    if (group.title === "大模型 API") {
-      const row = createChatApiTestControls();
-      row.querySelector("button").id = "testModelApiConnectionBtn";
-      row.querySelector("span").id = "modelApiTestStatus";
-      section.appendChild(row);
-    }
-    el.envSettingsFields.appendChild(section);
+    panels.get(group.tab).append(section);
   });
+  panels.get("advanced").append(el.envSettingsExtraBox);
+  el.envSettingsFields.replaceChildren(...panels.values());
+  selectEnvSettingsTab(panels.has(activeTab) ? activeTab : "chat");
 
-  envExtraEntries = orderedEntries.filter((entry) => !isManagedEnvKey(entry.key) && !ENV_DROPPED_KEYS.has(entry.key));
+  envExtraEntries = orderedEntries.filter((entry) => !isManagedEnvKey(entry.key) && !isDroppedEnvKey(entry.key));
   renderEnvExtraRows(envExtraEntries);
   syncApiBaseUrlField("CHAT_API", activeChatApiProviderSetting);
   syncChatApiReasoningField();
-  syncChatImageApiFields();
   syncModelApiFields();
+  syncApiProxyFields();
+}
+
+function getEnvControlValue(input) {
+  if (!input) return "";
+  return input.type === "checkbox" ? (input.checked ? "1" : "0") : input.value || "";
 }
 
 function collectEnvFieldValues() {
   const values = {};
   el.envSettingsForm?.querySelectorAll("[data-env-key]").forEach((input) => {
-    values[input.dataset.envKey] = input.value || "";
+    values[input.dataset.envKey] = getEnvControlValue(input);
   });
   return values;
 }
@@ -2674,9 +2652,8 @@ function collectEnvExtraEntries() {
 }
 
 function buildEnvContentFromForm() {
-  saveCurrentChatApiProviderDraft();
+  for (const prefix of ["CHAT_API", "CHAT_MODEL_API"]) saveCurrentApiProviderDraft(prefix);
   const values = collectEnvFieldValues();
-  if (values.API_PRICING_OVERRIDES) values.API_PRICING_OVERRIDES = JSON.stringify(parseApiPriceOverrides(values.API_PRICING_OVERRIDES));
   const lines = [
     "# 由網頁環境設定表單自動生成。",
     "# 保存後會寫入專案根目錄 .env。"
@@ -2691,16 +2668,21 @@ function buildEnvContentFromForm() {
       if (field.help) {
         lines.push(`# ${field.help}`);
       }
-      lines.push(`${field.key}=${field.key === "API_PRICING_OVERRIDES" ? formatApiPriceOverridesEnv(values[field.key]) : formatEnvValue(values[field.key] || "")}`);
+      lines.push(`${field.key}=${formatEnvValue(values[field.key] || "")}`);
     });
-    if (group.title === "對話API") {
-      lines.push("# 各供應商先前使用的 Key、模型與 Base URL；切換供應商時會自動帶回。");
+    if (group.tab === "chat") {
+      lines.push("# 各供應商的完整對話 API 設定；切換供應商時會自動帶回。");
       getChatApiProviderEnvEntries(chatApiProviderDrafts).forEach(([key, value]) => {
-        lines.push(`${key}=${formatEnvValue(value)}`);
+        if (value) lines.push(`${key}=${formatEnvValue(value)}`);
       });
       const activeDraft = chatApiProviderDrafts[activeChatApiProviderSetting] || {};
       lines.push("# 正文及未啟用獨立 API 的大模型共用目前供應商的 Key。");
       lines.push(`CHAT_API_KEY=${formatEnvValue(activeDraft.key || "")}`);
+    } else if (group.tab === "model") {
+      lines.push("# 各供應商的完整大模型 API 設定。");
+      getSpecialistApiProviderEnvEntries("CHAT_MODEL_API", modelApiProviderDrafts).forEach(([key, value]) => {
+        if (value) lines.push(`${key}=${formatEnvValue(value)}`);
+      });
     }
   });
 
@@ -2728,14 +2710,10 @@ function isChatApiEnvField(key = "") {
   return key.startsWith("CHAT_API_");
 }
 
-function isChatImageApiEnvField(key = "") {
-  return key.startsWith("CHAT_IMAGE_");
-}
-
 function syncApiBaseUrlField(prefix, provider, enabled = true) {
   const input = document.getElementById(`envField_${prefix}_BASE_URL`);
   if (!input) return;
-  if (prefix === "CHAT_IMAGE_API" || prefix === "CHAT_MODEL_API") {
+  if (prefix === "CHAT_MODEL_API") {
     if (input.dataset.provider === "custom" || (!input.dataset.provider && provider === "custom")) {
       input.dataset.customBaseUrl = input.value;
     }
@@ -2776,7 +2754,7 @@ function clearApiEndpointPrices(prefix) {
 
 function syncApiCatalogControls(prefix) {
   const provider = document.getElementById(`envField_${prefix}_PROVIDER`)?.value;
-  const enabled = prefix === "CHAT_API" || document.getElementById(prefix === "CHAT_IMAGE_API" ? "envField_CHAT_IMAGE_INPUT_MODE" : "envField_CHAT_MODEL_API_MODE")?.value === "specialist";
+  const enabled = prefix === "CHAT_API" || document.getElementById("envField_CHAT_MODEL_API_MODE")?.value === "specialist";
   const routing = document.getElementById(`envField_${prefix}_OPENROUTER_PROVIDER`);
   if (routing) {
     routing.closest(".env-field").hidden = provider !== "openrouter";
@@ -2784,7 +2762,7 @@ function syncApiCatalogControls(prefix) {
     routing.closest(".env-field").classList.toggle("is-disabled", !enabled);
   }
   const button = document.querySelector(`[data-api-models="${prefix}"]`);
-  if (button) button.disabled = !enabled || provider === "zhipu" || button.dataset.loading === "true";
+  if (button) button.disabled = !enabled || button.dataset.loading === "true";
   const priceButton = document.querySelector(`[data-api-endpoints="${prefix}"]`);
   if (priceButton) {
     priceButton.hidden = provider !== "openrouter";
@@ -2797,27 +2775,28 @@ function syncApiCatalogControls(prefix) {
     prices.hidden = provider !== "openrouter";
     prices.querySelectorAll("button").forEach((item) => { item.disabled = !enabled; });
   }
-  const links = {
-    deepseek: "https://api-docs.deepseek.com/quick_start/pricing/",
-    openai: "https://developers.openai.com/api/docs/pricing",
-    gemini: "https://ai.google.dev/gemini-api/docs/pricing",
-    zhipu: "https://docs.bigmodel.cn/cn/guide/start/model-overview",
-    openrouter: "https://openrouter.ai/models"
-  };
   const link = document.getElementById(`${prefix}_officialCatalog`);
   if (link) {
-    link.hidden = !links[provider];
-    link.href = links[provider] || "#";
+    const catalogUrl = getOfficialChatApiCatalogUrl(provider);
+    link.hidden = !catalogUrl;
+    link.href = catalogUrl || "#";
   }
-  if (provider === "zhipu") {
-    document.getElementById(`${prefix}_modelsStatus`).textContent = "官方未公開通用模型清單 API，請參閱官方總覽並填寫模型。";
+}
+
+function syncApiProxyFields() {
+  const enabled = document.getElementById("envField_API_PROXY_ENABLED")?.checked !== false;
+  for (const key of ["API_PROXY_URL", "API_PROXY_USERNAME", "API_PROXY_PASSWORD"]) {
+    const input = document.getElementById(`envField_${key}`);
+    if (!input) continue;
+    input.disabled = !enabled;
+    input.closest(".env-field")?.classList.toggle("is-disabled", !enabled);
   }
 }
 
 function getApiModelListDraft(prefix) {
   return {
-    ...Object.fromEntries(["API_PROXY_URL", "API_PROXY_USERNAME", "API_PROXY_PASSWORD"].map((key) => [
-      key, document.getElementById(`envField_${key}`)?.value || ""
+    ...Object.fromEntries(["API_PROXY_ENABLED", "API_PROXY_URL", "API_PROXY_USERNAME", "API_PROXY_PASSWORD"].map((key) => [
+      key, getEnvControlValue(document.getElementById(`envField_${key}`))
     ])),
     [`${prefix}_PROVIDER`]: document.getElementById(`envField_${prefix}_PROVIDER`)?.value || "deepseek",
     [`${prefix}_BASE_URL`]: document.getElementById(`envField_${prefix}_BASE_URL`)?.value || "",
@@ -2831,7 +2810,7 @@ function getApiModelListDraft(prefix) {
 
 async function requestApiCatalog(prefix, action, env) {
   try {
-    const route = prefix === "CHAT_API" ? "chat-api" : prefix === "CHAT_MODEL_API" ? "chat-model-api" : "chat-image-api";
+    const route = prefix === "CHAT_API" ? "chat-api" : "chat-model-api";
     const payload = await request(`/api/${route}/${action}`, {
       method: "POST", body: JSON.stringify({ env })
     });
@@ -2843,16 +2822,24 @@ async function requestApiCatalog(prefix, action, env) {
   }
 }
 
-async function loadApiModelList(prefix) {
+async function loadApiModelList(prefix, automatic = false) {
   const button = document.querySelector(`[data-api-models="${prefix}"]`);
   const status = document.getElementById(`${prefix}_modelsStatus`);
-  if (!button || !status || (prefix !== "CHAT_API" && document.getElementById(prefix === "CHAT_IMAGE_API" ? "envField_CHAT_IMAGE_INPUT_MODE" : "envField_CHAT_MODEL_API_MODE")?.value !== "specialist")) return;
+  if (!button || !status || (prefix !== "CHAT_API" && document.getElementById("envField_CHAT_MODEL_API_MODE")?.value !== "specialist")) return;
   const env = getApiModelListDraft(prefix);
-  if (env[`${prefix}_PROVIDER`] === "zhipu") return;
-  const snapshot = JSON.stringify(env);
+  const provider = env[`${prefix}_PROVIDER`];
+  if (automatic && ((provider === "custom" && !env[`${prefix}_BASE_URL`].trim()) ||
+      (!["openrouter", "zhipu"].includes(provider) && !env[`${prefix}_KEY`].trim()))) return;
+  const snapshot = (draft) => {
+    const fields = { ...draft };
+    delete fields[`${prefix}_MODEL`];
+    return JSON.stringify(fields);
+  };
+  const requestSnapshot = snapshot(env);
   const requestId = String(Number(button.dataset.requestId || 0) + 1);
   button.dataset.requestId = requestId;
-  const isCurrent = () => button.isConnected && button.dataset.requestId === requestId && snapshot === JSON.stringify(getApiModelListDraft(prefix));
+  const isCurrent = () => button.isConnected && button.dataset.requestId === requestId &&
+    requestSnapshot === snapshot(getApiModelListDraft(prefix));
   button.disabled = true;
   button.dataset.loading = "true";
   clearApiModelList(prefix);
@@ -2879,10 +2866,12 @@ async function loadApiModelList(prefix) {
     const choices = document.getElementById(`${prefix}_modelChoices`);
     choices.replaceChildren(new Option("選擇模型", ""), ...payload.models.map((model) => new Option(`${model.name} (${model.id})`, model.id)));
     choices.hidden = !payload.models.length;
-    choices.value = payload.models.some((model) => model.id === env[`${prefix}_MODEL`]) ? env[`${prefix}_MODEL`] : "";
-    status.textContent = payload.models.length ? `${payload.models.length} 個模型` : "平台未提供可用模型";
-    if (env[`${prefix}_MODEL`] && !payload.models.some((model) => model.id === env[`${prefix}_MODEL`])) status.textContent += "；目前模型未列出，設定未變更";
-    if (env[`${prefix}_PROVIDER`] === "openrouter" && env[`${prefix}_MODEL`].includes("/")) await loadApiEndpointPrices(prefix);
+    const selectedModel = document.getElementById(`envField_${prefix}_MODEL`)?.value || "";
+    choices.value = payload.models.some((model) => model.id === selectedModel) ? selectedModel : "";
+    status.textContent = payload.models.length ? `${payload.models.length} 個模型` : "沒有符合用途的模型，仍可手動填寫";
+    if (provider === "zhipu") status.textContent += "（智譜公開目錄，不代表帳戶權限）";
+    if (selectedModel && !payload.models.some((model) => model.id === selectedModel)) status.textContent += "；目前模型未列出，設定未變更";
+    if (provider === "openrouter" && selectedModel.includes("/")) await loadApiEndpointPrices(prefix);
   } catch (error) {
     if (isCurrent()) status.textContent = error.message;
   } finally {
@@ -2897,7 +2886,7 @@ async function loadApiEndpointPrices(prefix) {
   const env = getApiModelListDraft(prefix);
   const button = document.querySelector(`[data-api-endpoints="${prefix}"]`);
   const panel = document.getElementById(`${prefix}_endpointPrices`);
-  if (env[`${prefix}_PROVIDER`] !== "openrouter" || !button || !panel || (prefix !== "CHAT_API" && document.getElementById(prefix === "CHAT_IMAGE_API" ? "envField_CHAT_IMAGE_INPUT_MODE" : "envField_CHAT_MODEL_API_MODE")?.value !== "specialist")) return;
+  if (env[`${prefix}_PROVIDER`] !== "openrouter" || !button || !panel || (prefix !== "CHAT_API" && document.getElementById("envField_CHAT_MODEL_API_MODE")?.value !== "specialist")) return;
   const snapshot = JSON.stringify(env);
   const requestId = String(Number(panel.dataset.requestId || 0) + 1);
   panel.dataset.requestId = requestId;
@@ -2914,7 +2903,6 @@ async function loadApiEndpointPrices(prefix) {
     panel.replaceChildren();
     const summary = document.createElement("p");
     summary.textContent = "USD／百萬 tokens；選定端點後不跨供應商備援。自動路由的費用依實際端點而定。";
-    if (prefix === "CHAT_IMAGE_API" && !payload.inputModalities.includes("image")) summary.textContent += " 此模型未標示圖片輸入能力。";
     panel.append(summary);
     if (!endpoints.length || (selected && !endpoints.some((item) => item.tag === selected || item.tag.startsWith(`${selected}/`)))) {
       const warning = document.createElement("p");
@@ -2973,13 +2961,7 @@ async function loadApiEndpointPrices(prefix) {
 function syncModelApiFields() {
   const enabled = document.getElementById("envField_CHAT_MODEL_API_MODE")?.value === "specialist";
   const provider = normalizeChatApiProviderSetting(document.getElementById("envField_CHAT_MODEL_API_PROVIDER")?.value || "deepseek");
-  const model = document.getElementById("envField_CHAT_MODEL_API_MODEL")?.value || "";
-  const reasoning = document.getElementById("envField_CHAT_MODEL_API_REASONING_EFFORT");
-  const temperature = document.getElementById("envField_CHAT_MODEL_API_TEMPERATURE");
-  const canDisable = canDisableChatApiReasoning(provider, model);
-  const strengths = provider === "gemini" ? getGeminiReasoningEfforts(model)
-    : provider === "deepseek" || (provider === "zhipu" && /^glm-5[.]([2-9]|\d{2,})(?:-|$)/iu.test(model)) ? ["low", "high", "max"] : [];
-  for (const suffix of ["PROVIDER", "BASE_URL", "MODEL", "KEY"]) {
+  for (const suffix of ["PROVIDER", "BASE_URL", "OPENROUTER_PROVIDER", "MODEL", "REASONING_EFFORT", "REQUEST_TIMEOUT_MS", "RETRY_COUNT", "MAX_TOKENS", "MAX_TOKENS_PARAM", "TEMPERATURE", "KEY"]) {
     const input = document.getElementById(`envField_CHAT_MODEL_API_${suffix}`);
     if (!input) continue;
     input.disabled = !enabled;
@@ -2987,22 +2969,7 @@ function syncModelApiFields() {
   }
   syncApiBaseUrlField("CHAT_MODEL_API", provider, enabled);
   syncApiCatalogControls("CHAT_MODEL_API");
-  if (reasoning) {
-    const defaultOption = Array.from(reasoning.options).find(option => option.value === "");
-    if (defaultOption) defaultOption.textContent = provider === "deepseek" ? "使用預設（DeepSeek：高）" : "使用 API 預設";
-    for (const option of reasoning.options) {
-      const supported = option.value === "" || (option.value === "none" && canDisable) || strengths.includes(option.value);
-      option.disabled = option.hidden = !supported;
-      if (enabled && !supported && reasoning.value === option.value) reasoning.value = "";
-    }
-    reasoning.disabled = !enabled || (!canDisable && !strengths.length);
-    reasoning.closest(".env-field")?.classList.toggle("is-disabled", reasoning.disabled);
-  }
-  if (temperature) {
-    const effort = reasoning?.value || (provider === "deepseek" ? "high" : "");
-    temperature.disabled = !enabled || Boolean(effort && effort !== "none");
-    temperature.closest(".env-field")?.classList.toggle("is-disabled", temperature.disabled);
-  }
+  syncApiGenerationFields("CHAT_MODEL_API", provider, enabled);
   const test = document.getElementById("testModelApiConnectionBtn");
   if (test) test.disabled = !enabled;
 }
@@ -3022,84 +2989,6 @@ async function testModelApiConnection() {
     status.className = "env-test-status error";
   } finally {
     syncModelApiFields();
-  }
-}
-
-function syncChatImageApiFields() {
-  const specialistEnabled = document.getElementById("envField_CHAT_IMAGE_INPUT_MODE")?.value === "specialist";
-  const provider = normalizeChatApiProviderSetting(
-    document.getElementById("envField_CHAT_IMAGE_API_PROVIDER")?.value || "deepseek"
-  );
-  const model = document.getElementById("envField_CHAT_IMAGE_API_MODEL")?.value || "";
-  const reasoningInput = document.getElementById("envField_CHAT_IMAGE_API_REASONING_EFFORT");
-  const temperatureInput = document.getElementById("envField_CHAT_IMAGE_API_TEMPERATURE");
-  const canDisable = canDisableChatApiReasoning(provider, model);
-  const strengths = provider === "gemini" ? getGeminiReasoningEfforts(model)
-    : provider === "deepseek" || (provider === "zhipu" && /^glm-5[.]([2-9]|\d{2,})(?:-|$)/iu.test(model))
-      ? ["low", "high", "max"] : [];
-  const supportsStrength = strengths.length > 0;
-  [
-    "CHAT_IMAGE_API_PROVIDER",
-    "CHAT_IMAGE_API_BASE_URL",
-    "CHAT_IMAGE_API_MODEL",
-    "CHAT_IMAGE_API_REASONING_EFFORT",
-    "CHAT_IMAGE_API_TEMPERATURE",
-    "CHAT_IMAGE_API_KEY"
-  ].forEach((key) => {
-    const input = document.getElementById(`envField_${key}`);
-    if (!input) {
-      return;
-    }
-    input.disabled = !specialistEnabled;
-    input.closest(".env-field")?.classList.toggle("is-disabled", !specialistEnabled);
-  });
-  syncApiBaseUrlField("CHAT_IMAGE_API", provider, specialistEnabled);
-  const modelsButton = document.querySelector('[data-api-models="CHAT_IMAGE_API"]');
-  if (modelsButton) {
-    syncApiCatalogControls("CHAT_IMAGE_API");
-  }
-
-  if (reasoningInput) {
-    const defaultOption = Array.from(reasoningInput.options || []).find((option) => option.value === "");
-    if (defaultOption) {
-      defaultOption.textContent = provider === "deepseek"
-        ? "使用預設（DeepSeek：高）"
-        : "使用 API 預設";
-    }
-    Array.from(reasoningInput.options || []).forEach((option) => {
-      const supported = option.value === "" ||
-        (option.value === "none" && canDisable) ||
-        strengths.includes(option.value);
-      option.disabled = !supported;
-      option.hidden = !supported;
-      if (specialistEnabled && !supported && reasoningInput.value === option.value) reasoningInput.value = "";
-    });
-    const reasoningDisabled = !specialistEnabled || (!canDisable && !supportsStrength);
-    reasoningInput.disabled = reasoningDisabled;
-    reasoningInput.closest(".env-field")?.classList.toggle("is-disabled", reasoningDisabled);
-  }
-
-  if (temperatureInput) {
-    const selectedEffort = reasoningInput?.value || "";
-    const effectiveEffort = provider === "deepseek"
-      ? selectedEffort || "high"
-      : selectedEffort === "none" && canDisable
-        ? "none"
-        : strengths.includes(selectedEffort)
-          ? selectedEffort
-          : "";
-    const temperatureDisabled = !specialistEnabled || Boolean(effectiveEffort && effectiveEffort !== "none");
-    temperatureInput.disabled = temperatureDisabled;
-    temperatureInput.closest(".env-field")?.classList.toggle("is-disabled", temperatureDisabled);
-  }
-
-  const testButton = document.getElementById("testChatImageApiConnectionBtn");
-  if (testButton) {
-    testButton.disabled = !specialistEnabled;
-    testButton.closest(".env-test-row")?.classList.toggle("is-disabled", !specialistEnabled);
-  }
-  if (!specialistEnabled) {
-    setChatImageApiTestStatus("", "目前由主要模型直接處理圖片");
   }
 }
 
@@ -3128,39 +3017,6 @@ async function testChatApiConnection() {
     if (button) {
       button.disabled = false;
     }
-  }
-}
-
-function setChatImageApiTestStatus(type = "", message = "") {
-  const status = document.getElementById("chatImageApiTestStatus");
-  if (!status) {
-    return;
-  }
-  status.className = `env-test-status${type ? ` ${type}` : ""}`;
-  status.textContent = message || "尚未測試";
-}
-
-async function testChatImageApiConnection() {
-  const button = document.getElementById("testChatImageApiConnectionBtn");
-  try {
-    if (button) {
-      button.disabled = true;
-    }
-    setChatImageApiTestStatus("testing", "正在傳送測試圖片...");
-    const payload = await request("/api/chat-image-api/test", {
-      method: "POST",
-      body: JSON.stringify({ content: buildEnvContentFromForm() })
-    });
-    const detail = [
-      payload?.model ? `模型：${payload.model}` : "",
-      payload?.durationMs ? `${payload.durationMs}ms` : ""
-    ].filter(Boolean).join("｜");
-    const message = payload?.message || (payload?.ok ? "圖片讀取成功。" : "連接失敗。");
-    setChatImageApiTestStatus(payload?.ok ? "success" : "error", detail ? `${message} ${detail}` : message);
-  } catch (error) {
-    setChatImageApiTestStatus("error", `連接失敗：${error.message}`);
-  } finally {
-    syncChatImageApiFields();
   }
 }
 
@@ -5767,9 +5623,13 @@ function renderMessages(state, options = {}) {
   renderChatHeader(state);
 
   if (!conversation.length) {
-    const empty = document.createElement("p");
+    const empty = document.createElement("div");
     empty.className = "discord-empty";
-    empty.textContent = "尚無對話。";
+    const title = document.createElement("strong");
+    title.textContent = "時分居酒屋";
+    const status = document.createElement("span");
+    status.textContent = "尚無對話。";
+    empty.append(title, status);
     el.messages.replaceChildren(empty);
     updateHistoryEdgeButton(el.chatHistoryEdgeBtn, 0, 0);
     realignMobileChat();
@@ -5907,15 +5767,11 @@ function renderMessages(state, options = {}) {
       timeWarningNotice.textContent = getUiLanguageText(autoTimeWarning);
       content.appendChild(timeWarningNotice);
     }
-    const lorebookKeepReminder = typeof message.lorebookKeepReminder === "string"
-      ? message.lorebookKeepReminder.trim()
-      : typeof message.extra?.lorebookKeepReminder === "string"
-        ? message.extra.lorebookKeepReminder.trim()
-        : "";
-    if (message.role === "assistant" && lorebookKeepReminder) {
+    const nextTurnLorebookNotice = String(message.lorebookNextTurnNotice || message.extra?.lorebookNextTurnNotice || "").trim();
+    if (message.role === "assistant" && nextTurnLorebookNotice) {
       const lorebookReminder = document.createElement("div");
       lorebookReminder.className = "auto-time-warning-notice lorebook-keep-reminder";
-      lorebookReminder.textContent = getUiLanguageText(lorebookKeepReminder);
+      lorebookReminder.textContent = getUiLanguageText(nextTurnLorebookNotice);
       content.appendChild(lorebookReminder);
     }
     const imageAttachments = getMessageImageAttachments(message);
@@ -6263,20 +6119,19 @@ function renderStatus(state) {
     el.startStatus.classList.remove("started");
   }
 
-  el.chatInput.readOnly = Boolean(pendingRoleCardStartId) || isChatStreaming;
+  const switching = Boolean(pendingRoleCardStartId) || changingConversationContext;
+  el.chatInput.readOnly = switching || isChatStreaming;
   el.chatInput.placeholder = getChatInputPlaceholder(state, display);
-  el.sendBtn.disabled = Boolean(pendingRoleCardStartId) || !hasConversationTarget || isChatStreaming;
-  el.sendBtn.textContent = isChatStreaming ? "生成中..." : pendingRoleCardStartId ? "切換中..." : "送出";
-  if (el.conversationContextSelect) {
-    el.conversationContextSelect.disabled = Boolean(pendingRoleCardStartId) || isChatStreaming;
-  }
+  el.sendBtn.disabled = switching || !hasConversationTarget || isChatStreaming;
+  el.sendBtn.textContent = isChatStreaming ? "生成中..." : switching ? "切換中..." : "送出";
+  const blocked = switching || isChatStreaming;
+  if (el.conversationContextSelect) el.conversationContextSelect.disabled = blocked;
+  if (el.createConversationContextBtn) el.createConversationContextBtn.disabled = blocked;
   if (el.deleteConversationContextBtn) {
     const selectedContextId = String(
       state?.conversationContexts?.selectedContextId || state?.selectedConversationContextId || "local"
     );
-    el.deleteConversationContextBtn.disabled = selectedContextId === "local" ||
-      Boolean(pendingRoleCardStartId) ||
-      isChatStreaming;
+    el.deleteConversationContextBtn.disabled = selectedContextId === "local" || blocked;
   }
 
   if (el.discordBotLinkBtn) {
@@ -6303,24 +6158,52 @@ function renderConversationContextPicker(state = appState) {
   const options = contexts.map((context) => {
     const option = document.createElement("option");
     option.value = String(context.id || "");
-    option.textContent = getUiLanguageText(String(context.label || context.id || "未命名故事"));
+    const label = String(context.label || context.id || "未命名故事");
+    if (context.type === "local" && option.value !== "local") {
+      option.dataset.uiLanguageSkip = "true";
+      option.textContent = label;
+    } else {
+      option.textContent = getUiLanguageText(label);
+    }
     option.selected = option.value === selectedContextId;
     return option;
   });
   el.conversationContextSelect.replaceChildren(...options);
   el.conversationContextSelect.value = selectedContextId;
-  el.conversationContextSelect.disabled = isChatStreaming;
-  if (el.deleteConversationContextBtn) {
-    el.deleteConversationContextBtn.disabled = selectedContextId === "local" || isChatStreaming;
+}
+
+async function createNamedConversationContext() {
+  if (!appState || changingConversationContext || pendingRoleCardStartId || isChatStreaming) return;
+  const name = window.prompt(getUiLanguageText("請輸入本地頻道名稱（1 至 40 個字）"));
+  if (name === null) return;
+  if (!name.trim() || Array.from(name.trim()).length > 40) {
+    showToast("頻道名稱須為 1 至 40 個字。", "error");
+    return;
+  }
+  changingConversationContext = true;
+  renderStatus(appState);
+  try {
+    const payload = await request("/api/conversation-contexts", {
+      method: "POST",
+      body: JSON.stringify({ name: name.trim() })
+    });
+    await refresh(payload.state);
+    showToast("已新增本地頻道。");
+  } catch (error) {
+    showToast(error.message, "error");
+  } finally {
+    changingConversationContext = false;
+    renderStatus(appState);
   }
 }
 
 async function switchConversationContext(contextId = "") {
   const previousContextId = String(appState?.selectedConversationContextId || "local");
-  if (!contextId || contextId === previousContextId) {
+  if (!contextId || contextId === previousContextId || changingConversationContext) {
     return;
   }
-  el.conversationContextSelect.disabled = true;
+  changingConversationContext = true;
+  renderStatus(appState);
   try {
     const payload = await request("/api/conversation-context", {
       method: "PUT",
@@ -6332,7 +6215,8 @@ async function switchConversationContext(contextId = "") {
     el.conversationContextSelect.value = previousContextId;
     showToast(error.message, "error");
   } finally {
-    el.conversationContextSelect.disabled = isChatStreaming;
+    changingConversationContext = false;
+    renderStatus(appState);
   }
 }
 
@@ -6340,7 +6224,7 @@ async function deleteSelectedConversationContext() {
   const contextId = String(
     appState?.conversationContexts?.selectedContextId || appState?.selectedConversationContextId || "local"
   );
-  if (!contextId || contextId === "local") {
+  if (!contextId || contextId === "local" || changingConversationContext) {
     return;
   }
   const contextLabel = el.conversationContextSelect?.selectedOptions?.[0]?.textContent || contextId;
@@ -6350,12 +6234,8 @@ async function deleteSelectedConversationContext() {
   if (!confirmed) {
     return;
   }
-  if (el.deleteConversationContextBtn) {
-    el.deleteConversationContextBtn.disabled = true;
-  }
-  if (el.conversationContextSelect) {
-    el.conversationContextSelect.disabled = true;
-  }
+  changingConversationContext = true;
+  renderStatus(appState);
   try {
     const payload = await request("/api/conversation-context", {
       method: "DELETE",
@@ -6367,6 +6247,7 @@ async function deleteSelectedConversationContext() {
   } catch (error) {
     showToast(error.message, "error");
   } finally {
+    changingConversationContext = false;
     renderConversationContextPicker(appState);
     renderStatus(appState);
   }
@@ -6769,33 +6650,37 @@ function openModularPromptDialog() {
 const UPDATE_NOTES_SEEN_KEY = "time_tavern_update_notes_seen";
 let updateNotesShownThisPage = "";
 
-function renderUpdateNotes(notes, selectedId = notes[0]?.id) {
-  const selected = notes.find((note) => note.id === selectedId) || notes[0];
-  el.updateNotesList.replaceChildren(...notes.map((note) => {
+function renderUpdateNotes(notes) {
+  let activeButton;
+  function showNote(note, button) {
+    activeButton?.setAttribute("aria-pressed", "false");
+    activeButton = button;
+    activeButton.setAttribute("aria-pressed", "true");
+    const title = document.createElement("h4");
+    title.textContent = getUiLanguageText(note.title);
+    const date = document.createElement("p");
+    date.className = "update-note-date";
+    date.textContent = note.date;
+    const content = document.createElement("p");
+    content.className = "update-note-body";
+    content.textContent = getUiLanguageText(note.content);
+    el.updateNotesContent.replaceChildren(title, date, content);
+    el.updateNotesContent.scrollTop = 0;
+  }
+  const buttons = notes.map((note) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "update-note-item";
-    button.setAttribute("aria-pressed", String(note.id === selected?.id));
+    button.setAttribute("aria-pressed", "false");
     const title = document.createElement("span");
     title.textContent = getUiLanguageText(note.title);
     button.append(title);
-    button.addEventListener("click", () => renderUpdateNotes(notes, note.id));
+    button.addEventListener("click", () => showNote(note, button));
     return button;
-  }));
-  el.updateNotesContent.replaceChildren();
-  if (selected) {
-    const title = document.createElement("h4");
-    title.textContent = getUiLanguageText(selected.title);
-    const date = document.createElement("p");
-    date.className = "update-note-date";
-    date.textContent = selected.date;
-    const content = document.createElement("p");
-    content.className = "update-note-body";
-    content.textContent = getUiLanguageText(selected.content);
-    el.updateNotesContent.append(title, date, content);
-  } else {
-    el.updateNotesContent.textContent = getUiLanguageText("目前沒有更新內容。");
-  }
+  });
+  el.updateNotesList.replaceChildren(...buttons);
+  if (buttons.length) showNote(notes[0], buttons[0]);
+  else el.updateNotesContent.textContent = getUiLanguageText("目前沒有更新內容。");
 }
 
 async function openUpdateNotes(automatic = false) {
@@ -8639,8 +8524,8 @@ async function removeAssistantCard(assistantCard) {
   }
 }
 
-async function refresh() {
-  const state = await request("/api/state?aiLogs=summary", { method: "GET" });
+async function refresh(state = null) {
+  state ||= await request("/api/state?aiLogs=summary", { method: "GET" });
   appState = state;
   uiLanguageController.setLanguage(normalizeUiLanguage(state.uiLanguage));
   updateUiLanguageToggleButton();
@@ -8964,6 +8849,7 @@ function addWordReplacementRow(entry = {}, update = true) {
   const enabled = document.createElement("input");
   enabled.type = "checkbox";
   enabled.checked = entry.enabled !== false;
+  enabled.title = "啟用此規則";
   enabled.setAttribute("aria-label", "啟用此規則");
   const from = document.createElement("input");
   from.type = "text";
@@ -8981,7 +8867,7 @@ function addWordReplacementRow(entry = {}, update = true) {
   to.value = entry.to || "";
   const remove = document.createElement("button");
   remove.type = "button";
-  remove.className = "secondary word-replacement-remove";
+  remove.className = "word-replacement-remove";
   remove.textContent = "×";
   remove.title = "刪除規則";
   remove.setAttribute("aria-label", "刪除規則");
@@ -8989,16 +8875,31 @@ function addWordReplacementRow(entry = {}, update = true) {
   arrow.className = "word-replacement-arrow";
   arrow.textContent = "→";
   arrow.setAttribute("aria-hidden", "true");
-  remove.addEventListener("click", () => { row.remove(); updateWordReplacementValidation(); });
+  remove.addEventListener("click", () => {
+    const nextRow = row.nextElementSibling || row.previousElementSibling;
+    row.remove();
+    updateWordReplacementValidation();
+    (nextRow?.querySelector(".word-replacement-remove") || el.addWordReplacementBtn)?.focus();
+  });
   from.addEventListener("input", updateWordReplacementValidation);
   to.addEventListener("input", updateWordReplacementValidation);
   enabled.addEventListener("change", updateWordReplacementValidation);
-  row.append(enabled, from, arrow, to, remove);
+  const fromLabel = document.createElement("label");
+  fromLabel.className = "word-replacement-input";
+  const fromTitle = document.createElement("span");
+  fromTitle.textContent = "原詞";
+  fromLabel.append(fromTitle, from);
+  const toLabel = document.createElement("label");
+  toLabel.className = "word-replacement-input";
+  const toTitle = document.createElement("span");
+  toTitle.textContent = "替換詞";
+  toLabel.append(toTitle, to);
+  row.append(enabled, fromLabel, arrow, toLabel, remove);
   el.wordReplacementsList.append(row);
   if (update) {
     updateWordReplacementValidation();
     row.scrollIntoView({ block: "nearest" });
-    from.focus();
+    from.focus({ preventScroll: true });
   }
 }
 
@@ -9033,10 +8934,13 @@ async function openWordReplacementsDialog() {
   try {
     const { wordReplacements } = await request("/api/word-replacements");
     el.wordReplacementsEnabled.checked = Boolean(wordReplacements?.enabled);
+    el.wordReplacementsPrompt.value = wordReplacements?.prompt || "";
     el.wordReplacementsList.replaceChildren();
     (wordReplacements?.entries || []).forEach(entry => addWordReplacementRow(entry, false));
     updateWordReplacementValidation();
+    el.wordReplacementsPrompt.closest("details").open = !window.matchMedia("(max-width: 700px)").matches;
     el.wordReplacementsDialog.showModal();
+    el.wordReplacementsForm.querySelector(".word-replacements-content").scrollTop = 0;
   } catch (error) {
     showToast(error.message, "error");
   }
@@ -9052,10 +8956,100 @@ async function saveWordReplacements(event) {
   try {
     await request("/api/word-replacements", {
       method: "PUT",
-      body: JSON.stringify({ enabled: el.wordReplacementsEnabled.checked, entries })
+      body: JSON.stringify({
+        enabled: el.wordReplacementsEnabled.checked,
+        prompt: el.wordReplacementsPrompt.value,
+        entries
+      })
     });
     el.wordReplacementsDialog.close();
     showToast("改詞規則已保存");
+  } catch (error) {
+    const status = document.getElementById("wordReplacementsError");
+    status.hidden = false;
+    status.textContent = error.message;
+  }
+}
+
+async function openJailbreakContentDialog() {
+  try {
+    const { jailbreakContent, activeProvider } = await request("/api/jailbreak-content");
+    jailbreakContentDrafts = { ...jailbreakContent?.providers };
+    el.jailbreakContentProvider.replaceChildren(...CHAT_API_PROVIDER_OPTIONS.map(([provider, label]) =>
+      new Option(getUiLanguageText(label), provider)
+    ));
+    activeJailbreakContentProvider = CHAT_API_PROVIDER_OPTIONS.some(([provider]) => provider === activeProvider)
+      ? activeProvider
+      : "deepseek";
+    el.jailbreakContentProvider.value = activeJailbreakContentProvider;
+    showJailbreakContentDraft(activeJailbreakContentProvider);
+    el.jailbreakContentDialog.showModal();
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+function saveCurrentJailbreakContentDraft() {
+  jailbreakContentDrafts[activeJailbreakContentProvider] = {
+    position: el.jailbreakContentPosition.value === "tail" ? "tail" : "head",
+    content: el.jailbreakContentText.value
+  };
+}
+
+function showJailbreakContentDraft(provider) {
+  const value = jailbreakContentDrafts[provider] || { position: "head", content: "" };
+  el.jailbreakContentPosition.value = value.position === "tail" ? "tail" : "head";
+  el.jailbreakContentText.value = value.content || "";
+}
+
+function switchJailbreakContentProvider(event) {
+  saveCurrentJailbreakContentDraft();
+  activeJailbreakContentProvider = event.target.value;
+  showJailbreakContentDraft(activeJailbreakContentProvider);
+}
+
+async function saveJailbreakContent(event) {
+  event.preventDefault();
+  try {
+    saveCurrentJailbreakContentDraft();
+    const { jailbreakContent } = await request("/api/jailbreak-content", {
+      method: "PUT",
+      body: JSON.stringify({
+        providers: jailbreakContentDrafts
+      })
+    });
+    if (appState) appState.jailbreakContent = jailbreakContent;
+    el.jailbreakContentDialog.close();
+    showToast("破甲內容已保存");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+async function openAssistantContinuationDialog() {
+  try {
+    const { assistantContinuation } = await request("/api/assistant-continuation");
+    el.assistantContinuationEnabled.checked = assistantContinuation?.enabled === true;
+    el.assistantContinuationText.value = assistantContinuation?.content || "";
+    el.assistantContinuationDialog.showModal();
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+async function saveAssistantContinuation(event) {
+  event.preventDefault();
+  try {
+    const { assistantContinuation } = await request("/api/assistant-continuation", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: el.assistantContinuationEnabled.checked,
+        content: el.assistantContinuationText.value
+      })
+    });
+    if (appState) appState.assistantContinuation = assistantContinuation;
+    el.assistantContinuationDialog.close();
+    showToast("assistant續寫已保存");
   } catch (error) {
     showToast(error.message, "error");
   }
@@ -9144,10 +9138,10 @@ async function openEnvSettingsDialog() {
   try {
     const payload = await request("/api/env", { method: "GET" });
     renderEnvSettingsForm(payload?.content || "");
-    if (el.envSettingsHint) {
-      el.envSettingsHint.textContent = payload?.restartHint || "保存後會寫入專案根目錄 .env。";
-    }
+    setEnvSettingsStatus();
     el.envSettingsDialog.showModal();
+    el.envSettingsTabs.querySelector('[aria-selected="true"]')?.focus();
+    for (const prefix of ["CHAT_API", "CHAT_MODEL_API"]) void loadApiModelList(prefix, true);
   } catch (error) {
     showToast(error.message, "error");
   }
@@ -9482,6 +9476,91 @@ async function removeRoleCard(card) {
   }
 }
 
+function bindWorkspaceEdges(mobileMedia) {
+  const edges = Array.from(document.querySelectorAll(".workspace-tab"), tab => {
+    const panel = document.getElementById(tab.getAttribute("aria-controls"));
+    return { tab, panel, inside: node => tab.contains(node) || panel.contains(node) };
+  });
+  const logs = document.querySelector(".ai-log-box");
+  let active = null;
+  let pinned = false;
+  let timer;
+  let pointer;
+  const clearClose = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  function updatePanels() {
+    for (const edge of edges) {
+      const open = active === edge;
+      edge.tab.setAttribute("aria-expanded", String(open));
+      edge.panel.inert = !mobileMedia.matches && !open;
+    }
+  }
+  function show(edge, pin = false) {
+    clearClose();
+    if (active !== edge) {
+      active = edge;
+      updatePanels();
+    }
+    pinned = Boolean(edge && pin);
+  }
+  function closeAfterLeaving() {
+    if (timer !== undefined) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (!active || active.panel.contains(document.activeElement)) return;
+      const target = pointer && document.elementFromPoint(pointer.x, pointer.y);
+      if (!active.inside(target || null)) show(null);
+    }, 220);
+  }
+  for (const edge of edges) {
+    const { tab, panel, inside } = edge;
+    for (const surface of [tab, panel]) {
+      surface.addEventListener("pointerenter", event => {
+        if (mobileMedia.matches || event.pointerType === "touch" || pinned ||
+            (active && active !== edge && active.panel.contains(document.activeElement))) return;
+        show(edge);
+      });
+      surface.addEventListener("pointerleave", event => {
+        if (active !== edge || pinned || inside(event.relatedTarget) || event.pointerType === "touch") return;
+        pointer = event.relatedTarget ? { x: event.clientX, y: event.clientY } : null;
+        closeAfterLeaving();
+      });
+      surface.addEventListener("focusout", event => {
+        if (active === edge && event.relatedTarget && !inside(event.relatedTarget) &&
+            !event.relatedTarget.closest?.("dialog")) show(null);
+      });
+    }
+    tab.addEventListener("click", () => show(active === edge && pinned ? null : edge, true));
+  }
+  document.addEventListener("pointermove", event => {
+    if (!active || pinned || event.pointerType === "touch") return;
+    pointer = { x: event.clientX, y: event.clientY };
+    if (active.inside(event.target)) clearClose();
+    else closeAfterLeaving();
+  }, { passive: true });
+  document.addEventListener("pointerdown", event => {
+    if (active && !active.inside(event.target) && !event.target.closest("dialog")) show(null);
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !active || document.querySelector("dialog[open]")) return;
+    const { tab, panel } = active;
+    const restoreFocus = panel.contains(document.activeElement);
+    show(null);
+    if (restoreFocus) tab.focus({ preventScroll: true });
+  });
+  const syncLayout = () => {
+    clearClose();
+    active = null;
+    pinned = false;
+    updatePanels();
+    logs.open = mobileMedia.matches;
+  };
+  mobileMedia.addEventListener("change", syncLayout);
+  syncLayout();
+}
+
 function bindEvents() {
   if (el.chatHistoryEdgeBtn) {
     el.chatHistoryEdgeBtn.addEventListener("click", jumpConversationHistoryEdge);
@@ -9521,6 +9600,7 @@ function bindEvents() {
       void switchConversationContext(el.conversationContextSelect.value);
     });
   }
+  el.createConversationContextBtn?.addEventListener("click", createNamedConversationContext);
   if (el.deleteConversationContextBtn) {
     el.deleteConversationContextBtn.addEventListener("click", () => {
       void deleteSelectedConversationContext();
@@ -9542,6 +9622,7 @@ function bindEvents() {
   }
 
   const layoutMedia = window.matchMedia(MOBILE_LAYOUT_QUERY);
+  bindWorkspaceEdges(layoutMedia);
   const handleLayoutChange = () => {
     applyMobilePage();
     if (appState) {
@@ -9669,6 +9750,14 @@ function bindEvents() {
       openModularPromptDialog();
     });
   }
+
+  el.jailbreakContentBtn?.addEventListener("click", openJailbreakContentDialog);
+  el.jailbreakContentForm?.addEventListener("submit", saveJailbreakContent);
+  el.jailbreakContentProvider?.addEventListener("change", switchJailbreakContentProvider);
+  el.closeJailbreakContentBtn?.addEventListener("click", () => el.jailbreakContentDialog?.close());
+  el.assistantContinuationBtn?.addEventListener("click", openAssistantContinuationDialog);
+  el.assistantContinuationForm?.addEventListener("submit", saveAssistantContinuation);
+  el.closeAssistantContinuationBtn?.addEventListener("click", () => el.assistantContinuationDialog?.close());
 
   if (el.selectRoleCardBtn) {
     el.selectRoleCardBtn.addEventListener("click", openRoleCardPicker);
@@ -10004,6 +10093,7 @@ function bindEvents() {
 
   el.chatForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (changingConversationContext) return;
     if (activeChatCommandForm) {
       try {
         await submitActiveChatCommandForm();
@@ -10228,7 +10318,9 @@ function bindEvents() {
 
   if (el.addEnvExtraBtn) {
     el.addEnvExtraBtn.addEventListener("click", () => {
-      el.envSettingsExtraList?.appendChild(createEnvExtraRow());
+      const row = createEnvExtraRow();
+      el.envSettingsExtraList?.appendChild(row);
+      row.querySelector("[data-env-extra-key]")?.focus();
     });
   }
 
@@ -10272,16 +10364,48 @@ function bindEvents() {
       }
       try {
         el.restartServerBtn.disabled = true;
+        setEnvSettingsStatus("正在重啟伺服器…", "testing");
         const payload = await request("/api/restart", { method: "POST" });
-        showToast(payload?.message || "正在重啟伺服器，請稍候刷新頁面。");
+        setEnvSettingsStatus(payload?.message || "正在重啟伺服器，請稍候刷新頁面。");
       } catch (error) {
         el.restartServerBtn.disabled = false;
-        showToast(error.message, "error");
+        setEnvSettingsStatus(error.message, "error");
       }
     });
   }
 
   if (el.envSettingsForm) {
+    const compactTabs = window.matchMedia("(max-width: 700px)");
+    const syncTabOrientation = () => el.envSettingsTabs.setAttribute("aria-orientation", compactTabs.matches ? "horizontal" : "vertical");
+    compactTabs.addEventListener("change", syncTabOrientation);
+    syncTabOrientation();
+    el.envSettingsTabs.addEventListener("click", (event) => {
+      const tab = event.target.closest("[data-env-settings-tab]");
+      if (tab) selectEnvSettingsTab(tab.dataset.envSettingsTab);
+    });
+    el.envSettingsTabs.addEventListener("keydown", (event) => {
+      const tabs = Array.from(el.envSettingsTabs.children);
+      const index = tabs.indexOf(event.target);
+      if (index < 0) return;
+      let next;
+      switch (event.key) {
+        case "Home": next = tabs[0]; break;
+        case "End": next = tabs.at(-1); break;
+        case "ArrowUp":
+        case "ArrowLeft": next = tabs[(index - 1 + tabs.length) % tabs.length]; break;
+        case "ArrowDown":
+        case "ArrowRight": next = tabs[(index + 1) % tabs.length]; break;
+        default: return;
+      }
+      event.preventDefault();
+      selectEnvSettingsTab(next.dataset.envSettingsTab);
+      next.focus();
+    });
+    el.envSettingsForm.addEventListener("invalid", (event) => {
+      if (event.target !== el.envSettingsForm.querySelector("[data-env-key]:invalid")) return;
+      const panel = event.target.closest(".env-settings-panel");
+      if (panel?.hidden) selectEnvSettingsTab(panel.id.slice("envPanel_".length));
+    }, true);
     el.envSettingsForm.addEventListener("click", async (event) => {
       if (event.target?.dataset?.apiModels) {
         event.preventDefault();
@@ -10292,9 +10416,6 @@ function bindEvents() {
       } else if (event.target?.id === "testChatApiConnectionBtn") {
         event.preventDefault();
         await testChatApiConnection();
-      } else if (event.target?.id === "testChatImageApiConnectionBtn") {
-        event.preventDefault();
-        await testChatImageApiConnection();
       } else if (event.target?.id === "testModelApiConnectionBtn") {
         event.preventDefault();
         await testModelApiConnection();
@@ -10304,25 +10425,16 @@ function bindEvents() {
       const key = event.target?.dataset?.envKey || "";
       if (key.startsWith("API_PROXY_")) {
         clearApiModelList("CHAT_API");
-        clearApiModelList("CHAT_IMAGE_API");
         clearApiModelList("CHAT_MODEL_API");
         setChatApiTestStatus("", "設定已變更，尚未重新測試");
-        setChatImageApiTestStatus("", "設定已變更，尚未重新測試");
       }
       if (["CHAT_API_PROVIDER", "CHAT_API_BASE_URL"].includes(key) || event.target?.id === "chatApiPrimaryKeyInput") {
         clearApiModelList("CHAT_API");
-      }
-      if (["CHAT_IMAGE_API_PROVIDER", "CHAT_IMAGE_API_BASE_URL", "CHAT_IMAGE_API_KEY"].includes(key)) {
-        clearApiModelList("CHAT_IMAGE_API");
       }
       if (["CHAT_MODEL_API_PROVIDER", "CHAT_MODEL_API_BASE_URL", "CHAT_MODEL_API_KEY"].includes(key)) clearApiModelList("CHAT_MODEL_API");
       if (key === "CHAT_API_MODEL") {
         clearApiEndpointPrices("CHAT_API");
         syncChatApiReasoningField();
-      }
-      if (key === "CHAT_IMAGE_API_MODEL") {
-        clearApiEndpointPrices("CHAT_IMAGE_API");
-        syncChatImageApiFields();
       }
       if (key === "CHAT_MODEL_API_MODEL") {
         clearApiEndpointPrices("CHAT_MODEL_API");
@@ -10335,29 +10447,28 @@ function bindEvents() {
       if (isChatApiEnvField(key)) {
         setChatApiTestStatus("", "設定已變更，尚未重新測試");
       }
-      if (isChatImageApiEnvField(key)) {
-        setChatImageApiTestStatus("", "設定已變更，尚未重新測試");
-      }
     });
     el.envSettingsForm.addEventListener("change", async (event) => {
       const key = event.target?.dataset?.envKey || "";
+      if (key === "API_PROXY_ENABLED") syncApiProxyFields();
       if (key === "CHAT_API_PROVIDER") {
         saveCurrentChatApiProviderDraft();
         showChatApiProviderDraft(event.target.value);
       }
+      if (key === "CHAT_MODEL_API_PROVIDER") {
+        saveCurrentApiProviderDraft("CHAT_MODEL_API");
+        showApiProviderDraft("CHAT_MODEL_API", event.target.value);
+      }
       if (isChatApiEnvField(key)) {
         setChatApiTestStatus("", "設定已變更，尚未重新測試");
       }
-      if (isChatImageApiEnvField(key)) {
-        setChatImageApiTestStatus("", "設定已變更，尚未重新測試");
-      }
-      if (["CHAT_IMAGE_INPUT_MODE", "CHAT_IMAGE_API_PROVIDER", "CHAT_IMAGE_API_REASONING_EFFORT"].includes(key)) {
-        syncChatImageApiFields();
-      }
+      if (key === "CHAT_API_REASONING_EFFORT") syncChatApiReasoningField();
       if (["CHAT_MODEL_API_MODE", "CHAT_MODEL_API_PROVIDER", "CHAT_MODEL_API_REASONING_EFFORT"].includes(key)) syncModelApiFields();
-      for (const prefix of ["CHAT_API", "CHAT_IMAGE_API", "CHAT_MODEL_API"]) {
-        if (key === `${prefix}_OPENROUTER_PROVIDER` || (key === `${prefix}_PROVIDER` && event.target.value === "openrouter")) {
-          await loadApiModelList(prefix);
+      for (const prefix of ["CHAT_API", "CHAT_MODEL_API"]) {
+        if (key.startsWith("API_PROXY_") || [`${prefix}_PROVIDER`, `${prefix}_OPENROUTER_PROVIDER`, `${prefix}_KEY`, `${prefix}_BASE_URL`].includes(key) ||
+            (prefix === "CHAT_API" && event.target.id === "chatApiPrimaryKeyInput") ||
+            (prefix === "CHAT_MODEL_API" && key === "CHAT_MODEL_API_MODE")) {
+          void loadApiModelList(prefix, true);
         } else if (key === `${prefix}_MODEL`) {
           await loadApiEndpointPrices(prefix);
         }
@@ -10365,25 +10476,31 @@ function bindEvents() {
     });
     el.envSettingsForm.addEventListener("submit", async (event) => {
       event.preventDefault();
+      if (el.saveEnvSettingsBtn.disabled || el.restartServerBtn.disabled) return;
+      el.saveEnvSettingsBtn.disabled = true;
+      el.restartServerBtn.disabled = true;
+      setEnvSettingsStatus("正在保存…", "testing");
       try {
         const payload = await request("/api/env", {
           method: "PUT",
           body: JSON.stringify({ content: buildEnvContentFromForm() })
         });
-        if (el.envSettingsHint) {
-          el.envSettingsHint.textContent = payload?.restartHint || "已保存 .env。";
-        }
         if (payload?.state) {
           appState = payload.state;
         }
-        renderEnvSettingsForm(payload?.content || buildEnvContentFromForm());
+        const activeTab = el.envSettingsTabs.querySelector('[aria-selected="true"]')?.dataset.envSettingsTab;
+        renderEnvSettingsForm(payload?.content || buildEnvContentFromForm(), activeTab);
+        for (const prefix of ["CHAT_API", "CHAT_MODEL_API"]) void loadApiModelList(prefix, true);
         const imageSync = payload?.promptImageActions;
         const imageSyncText = imageSync?.synced && imageSync.matchedCount > 0
           ? `，Prompt 跑圖已${imageSync.enabled ? "啟用" : "停用"} ${imageSync.matchedCount} 組`
           : "";
-        showToast(`環境設定已保存${imageSyncText}`);
+        setEnvSettingsStatus(`已保存 .env${imageSyncText}`, "success");
       } catch (error) {
-        showToast(error.message, "error");
+        setEnvSettingsStatus(error.message, "error");
+      } finally {
+        el.saveEnvSettingsBtn.disabled = false;
+        el.restartServerBtn.disabled = false;
       }
     });
   }
@@ -10589,6 +10706,8 @@ function bindEvents() {
     el.timeTrackingDialog,
     el.envSettingsDialog,
     el.globalLorebookDialog,
+    el.jailbreakContentDialog,
+    el.assistantContinuationDialog,
     el.wordReplacementsDialog,
     el.assistantPromptDialog,
     el.modularPromptDialog
@@ -10614,6 +10733,7 @@ function bindEvents() {
 }
 
 async function boot() {
+  const welcomeReady = armFirstVisitWelcome(document.getElementById("tavernWelcome"));
   initUiLanguageToggle();
   bindEvents();
   updateMobileViewportMetrics();
@@ -10627,6 +10747,7 @@ async function boot() {
   } catch (error) {
     showToast(`讀取更新內容失敗：${error.message}`, "error");
   }
+  welcomeReady();
 }
 
 boot();

@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   chooseUpdateAction,
   getProjectStatusEntries,
@@ -58,6 +62,41 @@ test("startup update scope ignores server manager runtime files", () => {
       { indexStatus: "?", worktreeStatus: "?", path: "new-project-file.js" }
     ]
   );
+});
+
+test("startup preserves edited author defaults in a working tree or an existing installation", t => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tavern-startup-presets-"));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  for (const scenario of ["source-edit", "existing-install", "legacy-first-start"]) {
+    const directory = path.join(temporary, scenario);
+    const write = (file, value) => fs.writeFileSync(path.join(directory, file), value);
+    const read = file => JSON.parse(fs.readFileSync(path.join(directory, file), "utf8"));
+    const git = (...args) => execFileSync("git", args, { cwd: directory, stdio: "pipe" });
+    for (const folder of ["scripts", "src", "defaults", "data"]) {
+      fs.mkdirSync(path.join(directory, folder), { recursive: true });
+    }
+    for (const file of ["scripts/start-with-update.js", "src/environment-backup.js"]) {
+      fs.copyFileSync(path.join(root, file), path.join(directory, file));
+    }
+    fs.symlinkSync(path.join(root, "node_modules"), path.join(directory, "node_modules"), "dir");
+    write(".gitignore", "node_modules/\ndata/\n");
+    write("package.json", '{"type":"module"}');
+    const authorDefaults = "defaults/app-defaults.json";
+    const localDefaults = "data/app-defaults.json";
+    write(authorDefaults, '{"marker":"bundled"}');
+    git("init", "-q");
+    git("add", ".");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "test fixture");
+    write(authorDefaults, '{"marker":"edited"}');
+    if (scenario === "source-edit") write("src/untracked-change.js", "export {};");
+    if (scenario === "existing-install") write(localDefaults, '{"marker":"mine"}');
+    execFileSync(process.execPath, ["--input-type=module", "-e",
+      'import { updateFromTrackedGitBranch } from "./scripts/start-with-update.js"; updateFromTrackedGitBranch();'
+    ], { cwd: directory, env: { ...process.env, TIME_TAVERN_AUTO_UPDATE: "1" }, stdio: "pipe" });
+    assert.equal(read(authorDefaults).marker, scenario === "legacy-first-start" ? "bundled" : "edited", scenario);
+    assert.equal(read(localDefaults).marker, scenario === "existing-install" ? "mine" : "edited", scenario);
+  }
 });
 
 test("platform launchers install newly required runtime dependencies", () => {

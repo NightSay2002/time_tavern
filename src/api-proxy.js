@@ -4,6 +4,8 @@ import { Client, ProxyAgent } from "undici";
 let cachedProxy = null;
 
 export function resolveApiProxySettings(envSource = process.env) {
+  const enabled = String(envSource.API_PROXY_ENABLED ?? "1").trim().toLowerCase();
+  if (["0", "false", "off", "no"].includes(enabled)) return null;
   const address = String(envSource.API_PROXY_URL || "").trim();
   if (!address) return null;
   try {

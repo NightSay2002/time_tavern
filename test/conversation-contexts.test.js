@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 const serverSource = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
@@ -56,13 +62,102 @@ test("web conversation mutations are serialized with Discord context work", () =
 
 test("web exposes and controls the selected conversation context", () => {
   assert.match(serverSource, /pathname === "\/api\/conversation-contexts" && method === "GET"/u);
+  assert.match(serverSource, /pathname === "\/api\/conversation-contexts" && method === "POST"/u);
   assert.match(serverSource, /pathname === "\/api\/conversation-context" && method === "PUT"/u);
   assert.match(serverSource, /pathname === "\/api\/conversation-context" && method === "DELETE"/u);
   assert.match(htmlSource, /id="conversationContextSelect"/u);
+  assert.match(htmlSource, /id="createConversationContextBtn"/u);
   assert.match(htmlSource, /id="deleteConversationContextBtn"/u);
   assert.match(webSource, /function renderConversationContextPicker/u);
   assert.match(webSource, /PUT[\s\S]*contextId/u);
   assert.match(webSource, /DELETE[\s\S]*contextId/u);
+});
+
+test("named local channels have separate runtime, survive restart, and keep archives on deletion", { timeout: 30000 }, async t => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tavern-local-channels-"));
+  fs.cpSync(path.join(root, "src"), path.join(directory, "src"), { recursive: true });
+  fs.cpSync(path.join(root, "defaults"), path.join(directory, "defaults"), { recursive: true });
+  fs.copyFileSync(path.join(root, "package.json"), path.join(directory, "package.json"));
+  fs.symlinkSync(path.join(root, "node_modules"), path.join(directory, "node_modules"), "dir");
+
+  const portProbe = net.createServer().listen(0, "127.0.0.1");
+  await once(portProbe, "listening");
+  const port = portProbe.address().port;
+  await new Promise(resolve => portProbe.close(resolve));
+  const base = `http://127.0.0.1:${port}`;
+  let server;
+  const stop = async () => {
+    if (server?.exitCode === null && server.signalCode === null) {
+      server.kill();
+      await once(server, "exit");
+    }
+  };
+  t.after(async () => {
+    await stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  async function start() {
+    server = spawn(process.execPath, ["src/index.js"], {
+      cwd: directory,
+      env: { PATH: process.env.PATH, HOME: directory, PORT: String(port), NODE_ENV: "test", CHAT_API_KEY: "test-only" },
+      stdio: ["ignore", "ignore", "pipe"]
+    });
+    let stderr = "";
+    server.stderr.on("data", chunk => { stderr += chunk; });
+    for (let attempt = 0; attempt < 100 && server.exitCode === null; attempt++) {
+      if (await fetch(`${base}/api/conversation-contexts`).then(response => response.ok, () => false)) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail(`Test server did not start: ${stderr}`);
+  }
+  async function request(route, method = "GET", body, expected = 200) {
+    const response = await fetch(base + route, {
+      method,
+      ...(body && { body: JSON.stringify(body), headers: { "content-type": "application/json" } })
+    });
+    const data = await response.json();
+    assert.equal(response.status, expected, data?.error || route);
+    return data;
+  }
+  const list = "/api/conversation-contexts";
+  const selection = "/api/conversation-context";
+  await start();
+  await request(list, "POST", { name: "  " }, 400);
+  await request(list, "POST", { name: "長".repeat(41) }, 400);
+  const first = await request(list, "POST", { name: "  第一頻道  " }, 201);
+  assert.match(first.contextId, /^local:[a-f0-9]{32}$/u);
+  assert.equal(first.state.selectedConversationContextId, first.contextId);
+  assert.deepEqual(first.state.conversation, []);
+  const { roleCard } = await request("/api/role-cards", "POST", {
+    name: "測試角色", mode: "single", openingDialogue: "第一頻道的開場。"
+  }, 201);
+  const started = await request(`/api/role-cards/${roleCard.id}/start`, "POST", {});
+  assert.equal(started.openingMessage.content, "第一頻道的開場。");
+  await request("/api/sessions/save", "POST", { name: "測試存檔" }, 201);
+
+  const second = await request(list, "POST", { name: "第二頻道" }, 201);
+  assert.notEqual(second.contextId, first.contextId);
+  assert.equal(second.state.activeRoleCardId, null);
+  assert.deepEqual(second.state.conversation, []);
+  assert.ok(second.state.roleCards.some(card => card.id === roleCard.id));
+  let { state } = await request(selection, "PUT", { contextId: first.contextId });
+  assert.equal(state.activeRoleCardId, roleCard.id);
+  assert.deepEqual(state.conversation.map(message => message.content), ["第一頻道的開場。"]);
+  await stop();
+  await start();
+  const restored = await request(list);
+  assert.equal(restored.selectedContextId, first.contextId);
+  assert.equal(restored.contexts.find(context => context.id === first.contextId)?.label, "第一頻道");
+  assert.equal(restored.contexts.find(context => context.id === second.contextId)?.label, "第二頻道");
+  state = await request("/api/state?aiLogs=summary");
+  assert.equal(state.conversation[0].content, "第一頻道的開場。");
+  await request(selection, "DELETE", { contextId: "local" }, 400);
+  const deleted = await request(selection, "DELETE", { contextId: first.contextId });
+  assert.equal(deleted.selectedContextId, "local");
+  assert.equal(deleted.contexts.some(context => context.id === first.contextId), false);
+  assert.equal(deleted.contexts.some(context => context.id === second.contextId), true);
+  assert.ok(deleted.state.savedSessionsMeta.some(session => session.name === "測試存檔"));
 });
 
 test("deleting a Discord story preserves archives and shared credentials", () => {

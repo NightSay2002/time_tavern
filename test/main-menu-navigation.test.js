@@ -6,6 +6,34 @@ const html = fs.readFileSync(new URL("../src/public/index.html", import.meta.url
 const appSource = fs.readFileSync(new URL("../src/public/app.js", import.meta.url), "utf8");
 const styles = fs.readFileSync(new URL("../src/public/styles.css", import.meta.url), "utf8");
 
+test("provider settings module follows the current app cache version", () => {
+  const appVersion = html.match(/src="\/app\.js\?v=([^"]+)"/u)?.[1];
+  const providerVersion = appSource.match(/chat-api-provider-settings\.js\?v=([^"]+)/u)?.[1];
+  assert.ok(appVersion);
+  assert.equal(providerVersion, appVersion);
+  assert.notEqual(appVersion, "20261126-official-providers");
+});
+
+test("jailbreak content sits between Prompt settings and role cards", () => {
+  const promptIndex = html.indexOf("<h2>Prompt 設定</h2>");
+  const jailbreakIndex = html.indexOf("<h2>破甲內容</h2>");
+  const roleCardIndex = html.indexOf("<h2>角色卡</h2>");
+  assert.ok(promptIndex >= 0 && promptIndex < jailbreakIndex && jailbreakIndex < roleCardIndex);
+  const jailbreakBlock = html.match(/<h2>破甲內容<\/h2>([\s\S]*?)<\/div>/u)?.[1] || "";
+  const functionBlock = html.match(/<h2>功能按鈕<\/h2>([\s\S]*?)<\/div>/u)?.[1] || "";
+  assert.ok(jailbreakBlock.indexOf("jailbreakContentBtn") < jailbreakBlock.indexOf("assistantContinuationBtn"));
+  assert.ok(jailbreakBlock.indexOf("assistantContinuationBtn") < jailbreakBlock.indexOf("wordReplacementsBtn"));
+  assert.doesNotMatch(functionBlock, /wordReplacementsBtn/u);
+  assert.match(html, /id="jailbreakContentProvider"/u);
+  assert.match(html, /id="jailbreakContentPosition"[\s\S]*?value="head"[\s\S]*?value="tail"/u);
+  assert.match(html, /id="jailbreakContentText"/u);
+  assert.match(appSource, /request\("\/api\/jailbreak-content"/u);
+  assert.match(appSource, /CHAT_API_PROVIDER_OPTIONS\.map/u);
+  assert.match(html, /id="assistantContinuationEnabled"/u);
+  assert.match(html, /id="assistantContinuationText"/u);
+  assert.match(appSource, /request\("\/api\/assistant-continuation"/u);
+});
+
 test("conversation tools and global settings use separate sections", () => {
   const functionBlock = html.match(/<h2>功能按鈕<\/h2>([\s\S]*?)<\/div>/u)?.[1] || "";
   const settingsBlock = html.match(/<h2>設定及其他雜項<\/h2>([\s\S]*?)<\/div>/u)?.[1] || "";

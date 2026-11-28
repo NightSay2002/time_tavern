@@ -53,6 +53,8 @@ function createProxy({ token = "", tls = null, reject = false } = {}) {
 
 test("proxy settings accept host:port, URL credentials and separate authentication without exposing secrets", () => {
   assert.equal(resolveApiProxySettings({ API_PROXY_URL: "", API_PROXY_PASSWORD: "preserved" }), null);
+  assert.equal(resolveApiProxySettings({ API_PROXY_ENABLED: "0", API_PROXY_URL: "127.0.0.1:8888" }), null);
+  assert.equal(resolveApiProxySettings({ API_PROXY_ENABLED: "false", API_PROXY_URL: "127.0.0.1:8888" }), null);
   assert.deepEqual(resolveApiProxySettings({ API_PROXY_URL: "127.0.0.1:8888" }), {
     uri: "http://127.0.0.1:8888", token: undefined
   });
@@ -117,6 +119,14 @@ test("changing or clearing proxy settings completes existing streams and takes e
   assert.equal(getApiProxyDispatcher({}), undefined);
   assert.equal(await (await fetchModelApi(target, {}, {})).text(), "beginend");
   assert.equal(second.connections.length, count);
+});
+
+test("disabling proxy preserves its settings but closes the cached dispatcher", async t => {
+  const proxy = createProxy();
+  const env = { API_PROXY_ENABLED: "1", API_PROXY_URL: await listen(t, proxy.server) };
+  assert.ok(getApiProxyDispatcher(env));
+  assert.equal(getApiProxyDispatcher({ ...env, API_PROXY_ENABLED: "0" }), undefined);
+  assert.ok(getApiProxyDispatcher(env));
 });
 
 test("proxy authentication failures never fall back to direct connections and abort remains effective", async t => {

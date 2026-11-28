@@ -34,6 +34,12 @@ import {
 } from "./conversation-history.js";
 import { stripLeadingContextRoundLabels } from "./context-rounds.js";
 import { normalizeWordReplacements, validateWordReplacements, prepareWordReplacementMessages, restoreReplacedWords, createWordRestorer } from "./word-replacements.js";
+import { composeReasonerSystemPrompt, normalizeJailbreakContent, validateJailbreakContent } from "./jailbreak-content.js";
+import {
+  appendAssistantContinuationMessage,
+  normalizeAssistantContinuation,
+  validateAssistantContinuation
+} from "./assistant-continuation.js";
 import {
   composeReasonerRequestMessages,
   hasReachedContextRoundLimit,
@@ -90,7 +96,7 @@ import {
   buildChatApiRequestBody,
   fetchChatApiWithRetry,
   normalizeChatApiRetryCount,
-  normalizeChatApiMaxTokensParamName,
+  resolveChatApiMaxTokensParamName,
   resolveChatApiReasoningEffort,
   shouldIncludeUserCustomSupplement
 } from "./chat-api-request.js";
@@ -106,16 +112,12 @@ import {
 } from "./chat-api-endpoint.js";
 import { resolveChatApiKey } from "./chat-api-key-config.js";
 import { fetchModelApi } from "./api-proxy.js";
+import { getRefreshedApiPricing, refreshOfficialApiPricing } from "./official-api-pricing.js";
 import { fetchGeminiNative } from "./gemini-native.js";
-import { formatApiPriceOverridesEnv, getManualApiPricing, normalizePricingEndpoint, parseApiPriceOverrides } from "./public/api-price-overrides.js";
 import {
-  appendChatImageAnalysisToModelContent,
   buildMultimodalMessageContent,
-  createChatImageAnalysisFingerprint,
-  getMessageImageAnalysis,
   getMessageChatImages,
   isSupportedChatImageAttachment,
-  normalizeChatImageInputMode,
   normalizeChatImageAttachments,
   sanitizeChatApiMessagesForLog
 } from "./chat-images.js";
@@ -197,6 +199,7 @@ const DEFAULT_ENV_EXCLUDED_KEYS = new Set([
   "GEMINI_API_KEY",
   "ZHIPU_API_KEY",
   "BIGMODEL_API_KEY",
+  "API_PROXY_ENABLED",
   "API_PROXY_URL",
   "API_PROXY_USERNAME",
   "API_PROXY_PASSWORD"
@@ -237,8 +240,6 @@ const DEFAULT_ASSISTANT_CARD_DESCRIPTION = "專門協助建立角色卡、角色
 const DISCORD_TEXT_ATTACHMENT_MAX_BYTES = envNumber("DISCORD_TEXT_ATTACHMENT_MAX_BYTES", 1024 * 1024);
 const DEFAULT_CHAT_IMAGE_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
 const DEFAULT_CHAT_IMAGE_ATTACHMENT_MAX_COUNT = 4;
-const DEFAULT_CHAT_IMAGE_API_MAX_TOKENS = 2000;
-const CHAT_IMAGE_API_TEST_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAANElEQVR4nO3OIQEAMAgAMCI9BNHoSwQeAoGZmF905my8mpUQEBAQEBAQEBAQEBAQEBC4DnzWeVCXLwJVqQAAAABJRU5ErkJggg==";
 const DEFAULT_IMAGE_ONLY_USER_CONTENT = "請查看附加圖片。";
 const DISCORD_LOGIN_RETRY_INITIAL_MS = envNumber("DISCORD_LOGIN_RETRY_INITIAL_MS", 15_000);
 const DISCORD_LOGIN_RETRY_MAX_MS = envNumber("DISCORD_LOGIN_RETRY_MAX_MS", 300_000);
@@ -295,7 +296,19 @@ const CHAT_API_COST_PRICING = [
   { provider: "gemini", label: "Gemini 3.1 Pro >200k", aliases: ["gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools"], currency: "USD", minPromptTokens: 200001, inputCacheHitPerMillion: 0.40, inputCacheMissPerMillion: 4, outputPerMillion: 18 },
   { provider: "zhipu", label: "GLM-5.3 / GLM-5.2", aliases: ["glm-5.3", "glm-5.2"], currency: "CNY", inputCacheHitPerMillion: 2, inputCacheMissPerMillion: 8, outputPerMillion: 28 },
   { provider: "zhipu", label: "GLM-5.3-Flash", aliases: ["glm-5.3-flash"], currency: "CNY", inputCacheHitPerMillion: 0.23, inputCacheMissPerMillion: 0.8, outputPerMillion: 2.8 },
-  { provider: "zhipu", label: "GLM-5.3-FlashX", aliases: ["glm-5.3-flashx"], currency: "CNY", inputCacheHitPerMillion: 0.57, inputCacheMissPerMillion: 2, outputPerMillion: 7 },
+  { provider: "zhipu", label: "GLM-5.3-FlashX / Legal", aliases: ["glm-5.3-flashx", "glm-5.3-flashx-legal"], currency: "CNY", inputCacheHitPerMillion: 0.57, inputCacheMissPerMillion: 2, outputPerMillion: 7 },
+  ...[
+    ["GLM-5.1", ["glm-5.1"], [1.3, 6, 24], [2, 8, 28]],
+    ["GLM-5 Turbo / 5V Turbo", ["glm-5-turbo", "glm-5v-turbo"], [1.2, 5, 22], [1.8, 7, 26]],
+    ["GLM-5", ["glm-5"], [1, 4, 18], [1.5, 6, 22]],
+    ["GLM-4.6V", ["glm-4.6v"], [0.2, 1, 3], [0.4, 2, 6]],
+    ["GLM-4.6V-FlashX", ["glm-4.6v-flashx"], [0.03, 0.15, 1.5], [0.03, 0.3, 3]]
+  ].flatMap(([label, aliases, short, long]) => [short, long].map(([hit, miss, output], index) => ({
+    provider: "zhipu", currency: "CNY", label, aliases,
+    ...(index ? { minPromptTokens: 32000 } : { maxPromptTokens: 31999 }),
+    inputCacheHitPerMillion: hit, inputCacheMissPerMillion: miss, outputPerMillion: output
+  }))),
+  { provider: "zhipu", label: "GLM-4.7-FlashX", aliases: ["glm-4.7-flashx"], currency: "CNY", inputCacheHitPerMillion: 0.1, inputCacheMissPerMillion: 0.5, outputPerMillion: 3 },
   { provider: "zhipu", label: "GLM free Flash", aliases: ["glm-4.7-flash", "glm-4.6v-flash"], currency: "CNY", inputCacheHitPerMillion: 0, inputCacheMissPerMillion: 0, outputPerMillion: 0 },
   { provider: "openai", label: "GPT-4.1", aliases: ["gpt-4.1", "gpt-4.1-2025-04-14"], currency: "USD", inputCacheHitPerMillion: 0.5, inputCacheMissPerMillion: 2, outputPerMillion: 8 },
   { provider: "openai", label: "GPT-4.1 mini", aliases: ["gpt-4.1-mini", "gpt-4.1-mini-2025-04-14"], currency: "USD", inputCacheHitPerMillion: 0.1, inputCacheMissPerMillion: 0.4, outputPerMillion: 1.6 },
@@ -323,7 +336,7 @@ const CHAT_API_COST_PRICING = [
     ...pricing, provider, source: "official_pricing", updatedAt: pricing.updatedAt || "2026-10-28",
     sourceUrl: provider === "deepseek" ? "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"
       : provider === "gemini" ? "https://ai.google.dev/gemini-api/docs/pricing"
-        : provider === "zhipu" ? "https://open.bigmodel.cn/pricing"
+        : provider === "zhipu" ? "https://docs.bigmodel.cn/cn/guide/start/pricing.md"
         : `https://developers.openai.com/api/docs/models/${pricing.aliases[0]}`,
     note: provider === "deepseek"
       ? "按高峰時段牌價作保守估算；空閒時段及中國法定假日實扣可能減半。"
@@ -331,6 +344,7 @@ const CHAT_API_COST_PRICING = [
   };
 });
 const openRouterEndpointPricing = new Map();
+const openRouterPricingAttempts = new Map();
 const DEFAULT_TIME_TRACKING_CONFIG = {
   periodAdvanceWords: [],
   nextDayWords: ["下一天", "第二天", "隔天", "翌日", "次日", "明天", "明日"],
@@ -485,6 +499,9 @@ function isDefaultEnvSecretKey(key = "") {
   if (/^CHAT_API_KEY[1-9]\d*$/iu.test(normalizedKey)) {
     return true;
   }
+  if (/^CHAT_(?:API|MODEL_API|IMAGE_API)_[A-Z0-9]+_KEY$/iu.test(normalizedKey)) {
+    return true;
+  }
   if (/^(?:CONVERSATION_API_KEY|DEEPSEEK_API_KEY|DEEPSEEK_KEY)[1-9]\d*$/iu.test(normalizedKey)) {
     return true;
   }
@@ -502,7 +519,7 @@ function normalizeDefaultEnvironmentValues(values = {}) {
   return Object.entries(source).reduce((acc, [key, value]) => {
     const normalizedKey = safeText(key).trim();
     const text = safeText(value);
-    if (!normalizedKey || !text || isDefaultEnvSecretKey(normalizedKey)) {
+    if (!normalizedKey || normalizedKey === "API_PRICING_OVERRIDES" || normalizedKey === "CHAT_IMAGE_INPUT_MODE" || normalizedKey.startsWith("CHAT_IMAGE_API_") || !text || isDefaultEnvSecretKey(normalizedKey)) {
       return acc;
     }
     acc[normalizedKey] = text;
@@ -603,7 +620,7 @@ function buildEnvContentFromDefaultEnvironment(values = {}) {
   return [
     "# 由本機預設載入的環境設定。",
     "# Discord、QQ Bot 憑證與對話 API Key 不會寫入預設。",
-    ...entries.map(([key, value]) => `${key}=${key === "API_PRICING_OVERRIDES" ? formatApiPriceOverridesEnv(value) : formatDefaultEnvValue(value)}`)
+    ...entries.map(([key, value]) => `${key}=${formatDefaultEnvValue(value)}`)
   ].join("\n") + "\n";
 }
 
@@ -624,7 +641,7 @@ function buildImportedEnvironmentContent(values = {}, currentContent = "") {
   return [
     "# 由匯入的全局設定產生。",
     "# 這台裝置原有的 Discord、QQ Bot 憑證與 API Key 已保留。",
-    ...entries.map(([key, value]) => `${key}=${key === "API_PRICING_OVERRIDES" ? formatApiPriceOverridesEnv(value) : formatDefaultEnvValue(value)}`)
+    ...entries.map(([key, value]) => `${key}=${formatDefaultEnvValue(value)}`)
   ].join("\n") + "\n";
 }
 
@@ -640,7 +657,6 @@ function saveEnvFileContent(content = "") {
   const previousEnv = parseEnvContent(readEnvFileContent());
   const nextContent = safeText(content);
   const nextEnv = parseEnvContent(nextContent);
-  parseApiPriceOverrides(nextEnv.API_PRICING_OVERRIDES || "");
   fs.writeFileSync(ENV_FILE, nextContent.endsWith("\n") ? nextContent : `${nextContent}\n`, "utf8");
   syncEnvironmentBackup({ envFile: ENV_FILE, dataDir: DATA_DIR });
 
@@ -1211,6 +1227,8 @@ function loadAppDefaults() {
   return {
     userProfile: normalizeUserProfile(parsed.userProfile),
     wordReplacements: normalizeWordReplacements(parsed.wordReplacements),
+    jailbreakContent: normalizeJailbreakContent(parsed.jailbreakContent),
+    assistantContinuation: normalizeAssistantContinuation(parsed.assistantContinuation),
     roleCards: Array.isArray(parsed.roleCards) ? parsed.roleCards.map((card) => normalizeRoleCard(card)) : [],
     assistantCards: normalizeAssistantCards(parsed.assistantCards),
     globalLorebook: normalizeGlobalLorebook(parsed.globalLorebook),
@@ -1241,6 +1259,8 @@ function createDefaultState() {
   return {
     uiLanguage: normalizeUiLanguage(appDefaults?.uiLanguage),
     wordReplacements: normalizeWordReplacements(appDefaults?.wordReplacements),
+    jailbreakContent: normalizeJailbreakContent(appDefaults?.jailbreakContent),
+    assistantContinuation: normalizeAssistantContinuation(appDefaults?.assistantContinuation),
     userProfile: appDefaults?.userProfile || {
       identityText: "",
       displayName: ""
@@ -1729,10 +1749,34 @@ function cacheOpenRouterEndpointPricing(config, catalog) {
   while (openRouterEndpointPricing.size > 50) openRouterEndpointPricing.delete(openRouterEndpointPricing.keys().next().value);
 }
 
-function getAiUsagePricingForModel(model = "", promptTokens = null, provider = "", endpoint = "", pricedAt = new Date().toISOString(), historical = false) {
-  const manual = historical ? null : getManualApiPricing(process.env.API_PRICING_OVERRIDES || "", provider, model, endpoint);
-  if (manual) return { ...manual, label: model || endpoint, source: "user_configured", updatedAt: pricedAt,
-    sourceUrl: "", note: "按本機設定單價估算；不代表上游實際扣款。" };
+function refreshRequestPricing(provider, model, route, envSource = process.env) {
+  if (provider === "zhipu" || provider === "deepseek") {
+    void refreshOfficialApiPricing(provider, (url, options) => fetchModelApi(url, options, envSource));
+  } else if (provider === "openrouter" && route && model.includes("/")) {
+    const cached = openRouterEndpointPricing.get(model);
+    const now = Date.now();
+    if ((cached && now - Date.parse(cached.updatedAt) <= 3600000) ||
+        now < (openRouterPricingAttempts.get(model) || 0)) return;
+    openRouterPricingAttempts.delete(model);
+    openRouterPricingAttempts.set(model, now + 300000);
+    if (openRouterPricingAttempts.size > 50) openRouterPricingAttempts.delete(openRouterPricingAttempts.keys().next().value);
+    const config = { model, provider };
+    void listOpenRouterModelEndpoints(config, (url, options) => fetchModelApi(url, options, envSource))
+      .then((catalog) => cacheOpenRouterEndpointPricing(config, catalog)).catch(() => {});
+  }
+}
+
+function normalizeAccountingEndpoint(endpoint = "") {
+  try {
+    const url = new URL(safeText(endpoint));
+    if (!["http:", "https:"].includes(url.protocol)) return "";
+    return `${url.origin}${url.pathname.replace(/\/+$/u, "")}`;
+  } catch {
+    return "";
+  }
+}
+
+function getAiUsagePricingForModel(model = "", promptTokens = null, provider = "", endpoint = "", pricedAt = new Date().toISOString(), historical = false, completionTokens = null) {
   if (provider === "openrouter") {
     if (historical) return null;
     const catalog = openRouterEndpointPricing.get(model);
@@ -1754,6 +1798,10 @@ function getAiUsagePricingForModel(model = "", promptTokens = null, provider = "
     };
   }
   const normalizedModel = safeText(model).toLowerCase().replace(/[_\s]+/gu, "-");
+  if (!historical && (provider === "zhipu" || provider === "deepseek")) {
+    const official = getRefreshedApiPricing(provider, normalizedModel, promptTokens, completionTokens);
+    if (official !== undefined) return official;
+  }
   return CHAT_API_COST_PRICING.find((pricing) => {
     if (!provider || pricing.provider !== provider) return false;
     if (historical && !pricing.effectiveFrom) return false;
@@ -1781,11 +1829,11 @@ function calculateAiUsageCost(usage = {}, model = "", pricedAt = new Date().toIS
   }
   if (usage.cost) return usage.cost;
   const promptTokens = Number.isFinite(usage.promptTokens) ? usage.promptTokens : null;
-  const pricing = getAiUsagePricingForModel(model, promptTokens, usage.accountingProvider, usage.accountingEndpoint, pricedAt, historical);
+  const completionTokens = Number.isFinite(usage.completionTokens) ? usage.completionTokens : null;
+  const pricing = getAiUsagePricingForModel(model, promptTokens, usage.accountingProvider, usage.accountingEndpoint, pricedAt, historical, completionTokens);
   if (!pricing) {
     return null;
   }
-  const completionTokens = Number.isFinite(usage.completionTokens) ? usage.completionTokens : null;
   const hasCacheHit = Number.isFinite(usage.promptCacheHitTokens);
   const hasCacheMiss = Number.isFinite(usage.promptCacheMissTokens);
   if (completionTokens === null || (promptTokens === null && (!hasCacheHit || !hasCacheMiss))) {
@@ -1922,6 +1970,8 @@ function createGlobalSettingsExport(currentState) {
     version: 3,
     uiLanguage: normalizeUiLanguage(currentState?.uiLanguage),
     wordReplacements: normalizeWordReplacements(currentState?.wordReplacements),
+    jailbreakContent: normalizeJailbreakContent(currentState?.jailbreakContent),
+    assistantContinuation: normalizeAssistantContinuation(currentState?.assistantContinuation),
     userProfile: normalizeUserProfile(currentState?.userProfile),
     roleCards: normalizedRoleCards,
     assistantCards: normalizeAssistantCards(currentState?.assistantCards),
@@ -1995,9 +2045,13 @@ function normalizeGlobalSettingsImport(input = {}) {
     throw new Error("全局設定檔必須是 JSON 物件。");
   }
   const recognizedFields = [
+    "uiLanguage",
+    "wordReplacements",
     "userProfile",
     "roleCards",
     "assistantCards",
+    "jailbreakContent",
+    "assistantContinuation",
     "globalLorebook",
     "conversationSettings",
     "modularPromptConfigs",
@@ -2020,6 +2074,12 @@ function applyGlobalSettingsImport(currentState, input = {}) {
     : [];
   currentState.uiLanguage = normalizeUiLanguage(imported.uiLanguage || currentState.uiLanguage);
   if (importedWordReplacements) currentState.wordReplacements = importedWordReplacements;
+  if (Object.hasOwn(imported, "jailbreakContent")) {
+    currentState.jailbreakContent = validateJailbreakContent(imported.jailbreakContent);
+  }
+  if (Object.hasOwn(imported, "assistantContinuation")) {
+    currentState.assistantContinuation = validateAssistantContinuation(imported.assistantContinuation);
+  }
   currentState.userProfile = normalizeUserProfile(imported.userProfile);
   currentState.roleCards = Array.isArray(imported.roleCards)
     ? imported.roleCards.map((card) => normalizeRoleCard(card))
@@ -2156,6 +2216,10 @@ function loadState() {
       ...defaults,
       uiLanguage: loadedUiLanguage,
       wordReplacements: normalizeWordReplacements(parsed.wordReplacements),
+      jailbreakContent: normalizeJailbreakContent(parsed.jailbreakContent || defaults.jailbreakContent),
+      assistantContinuation: normalizeAssistantContinuation(
+        parsed.assistantContinuation || defaults.assistantContinuation
+      ),
       userProfile: normalizeUserProfile({
         ...defaults.userProfile,
         ...(parsed.userProfile || {})
@@ -2264,6 +2328,8 @@ function loadState() {
 function saveState(state) {
   state.uiLanguage = normalizeUiLanguage(state.uiLanguage);
   state.wordReplacements = normalizeWordReplacements(state.wordReplacements);
+  state.jailbreakContent = normalizeJailbreakContent(state.jailbreakContent);
+  state.assistantContinuation = normalizeAssistantContinuation(state.assistantContinuation);
   state.selectedConversationContextId = normalizeConversationContextId(state.selectedConversationContextId) ||
     LOCAL_CONVERSATION_CONTEXT_ID;
   state.conversationContextIndex = normalizeConversationContextIndex(state.conversationContextIndex);
@@ -2849,7 +2915,8 @@ function normalizeConversationContextId(value = "") {
   if (normalized === LOCAL_CONVERSATION_CONTEXT_ID) {
     return normalized;
   }
-  if (/^discord:\d+$/u.test(normalized) || /^qq:c2c:[a-f0-9]{32}$/u.test(normalized)) {
+  if (/^discord:\d+$/u.test(normalized) || /^qq:c2c:[a-f0-9]{32}$/u.test(normalized) ||
+      /^local:[a-f0-9]{32}$/u.test(normalized)) {
     return normalized;
   }
   return "";
@@ -2877,7 +2944,7 @@ function normalizeConversationContextMetadata(input = {}, contextId = "") {
   const source = input && typeof input === "object" ? input : {};
   const normalizedContextId = normalizeConversationContextId(contextId || source.id);
   const channelId = getConversationContextChannelId(normalizedContextId);
-  const type = normalizedContextId === LOCAL_CONVERSATION_CONTEXT_ID
+  const type = normalizedContextId === LOCAL_CONVERSATION_CONTEXT_ID || normalizedContextId.startsWith("local:")
     ? "local"
     : normalizedContextId.startsWith("qq:c2c:")
       ? "qq"
@@ -2888,7 +2955,7 @@ function normalizeConversationContextMetadata(input = {}, contextId = "") {
     channelId,
     guildId: type === "discord" ? safeText(source.guildId) : "",
     guildName: type === "discord" ? safeText(source.guildName) : "",
-    channelName: type === "discord" ? safeText(source.channelName) : "",
+    channelName: type === "discord" || type === "local" ? safeText(source.channelName) : "",
     qqUserOpenId: type === "qq" ? safeText(source.qqUserOpenId) : "",
     userName: ["discord", "qq"].includes(type) ? safeText(source.userName) : "",
     updatedAt: safeText(source.updatedAt) || nowIso()
@@ -2950,7 +3017,9 @@ function getConversationContextFilePath(contextId = "") {
     ? "local.json"
     : normalizedId.startsWith("qq:c2c:")
       ? `qq-c2c-${normalizedId.slice("qq:c2c:".length)}.json`
-      : `discord-${getConversationContextChannelId(normalizedId)}.json`;
+      : normalizedId.startsWith("local:")
+        ? `local-${normalizedId.slice("local:".length)}.json`
+        : `discord-${getConversationContextChannelId(normalizedId)}.json`;
   return path.join(CONVERSATION_CONTEXTS_DIR, fileName);
 }
 
@@ -3081,9 +3150,10 @@ function rememberConversationContextMetadata(currentState, contextId = "", metad
 
 function getConversationContextLabel(metadata = {}, language = UI_LANGUAGE_TRADITIONAL) {
   const text = (value) => localizeSystemText(value, language);
-  if (metadata.id === LOCAL_CONVERSATION_CONTEXT_ID || metadata.type === "local") {
+  if (metadata.id === LOCAL_CONVERSATION_CONTEXT_ID) {
     return text("本地對話");
   }
+  if (metadata.type === "local") return metadata.channelName || text("本地頻道");
   if (metadata.type === "qq") {
     const userLabel = metadata.userName || safeText(metadata.qqUserOpenId).slice(0, 8) || text("未知使用者");
     return `${text("QQ 私聊")} · ${userLabel}`;
@@ -3100,14 +3170,30 @@ function getConversationContextLabel(metadata = {}, language = UI_LANGUAGE_TRADI
 function listConversationContexts(currentState) {
   const language = normalizeUiLanguage(currentState.uiLanguage);
   const localMetadata = normalizeConversationContextMetadata({}, LOCAL_CONVERSATION_CONTEXT_ID);
-  const remoteContexts = Object.values(normalizeConversationContextIndex(currentState.conversationContextIndex))
+  const namedContexts = Object.values(normalizeConversationContextIndex(currentState.conversationContextIndex))
     .sort((left, right) => safeText(right.updatedAt).localeCompare(safeText(left.updatedAt)));
-  return [localMetadata, ...remoteContexts].map((metadata) => {
+  return [localMetadata, ...namedContexts].map((metadata) => {
     return {
       ...metadata,
       label: getConversationContextLabel(metadata, language)
     };
   });
+}
+
+function createLocalConversationContext(currentState, name) {
+  const channelName = safeText(name);
+  if (!channelName || Array.from(channelName).length > 40 || /[\r\n\u0000-\u001f\u007f]/u.test(channelName)) {
+    return { ok: false, error: "頻道名稱須為 1 至 40 個字，不可換行。" };
+  }
+  const contextId = `local:${crypto.randomBytes(16).toString("hex")}`;
+  const previousId = normalizeConversationContextId(currentState.selectedConversationContextId) || LOCAL_CONVERSATION_CONTEXT_ID;
+  const snapshot = createEmptyConversationContextSnapshot(currentState, contextId);
+  writeConversationContextSnapshot(currentState, previousId);
+  rememberConversationContextMetadata(currentState, contextId, { channelName });
+  applyConversationContextSnapshot(currentState, { ...snapshot, activeRoleCardId: null, activeAssistantMode: null }, contextId);
+  currentState.selectedConversationContextId = contextId;
+  saveState(currentState);
+  return { ok: true, contextId };
 }
 
 function switchSelectedConversationContext(currentState, requestedContextId = "") {
@@ -6294,7 +6380,7 @@ function isPermanentLorebookEntry(entry = {}) {
   return Boolean(entry.permanent || entry.constant || entry.alwaysActive || entry.always_active);
 }
 
-function getEffectiveLorebookDedupTurnThreshold(currentState = state) {
+function getEffectiveLorebookDedupTurnThreshold(currentState = state, nextTurn = false) {
   const compressionState = normalizeContextCompressionState(currentState?.contextCompression);
   let threshold = compressionState.compressedThroughTurnNumber;
   const latestUser = getLatestUserMessage(currentState);
@@ -6303,7 +6389,7 @@ function getEffectiveLorebookDedupTurnThreshold(currentState = state) {
   }
 
   const contextLimit = Math.max(1, getDialogueContextRounds(currentState));
-  const rounds = getCompletedDialogueRoundsBeforeLatestUser(currentState, latestUser.id);
+  const rounds = getCompletedDialogueRoundsBeforeLatestUser(currentState, latestUser.id, nextTurn);
   const uncompressedRounds = rounds.filter((round) => getRoundTurnNumber(round) > threshold);
   if (uncompressedRounds.length >= contextLimit) {
     threshold = getRoundTurnNumber(uncompressedRounds[uncompressedRounds.length - 1]) || threshold;
@@ -6311,8 +6397,8 @@ function getEffectiveLorebookDedupTurnThreshold(currentState = state) {
   return threshold;
 }
 
-function getAttachedLorebookEntryIdsSinceLastCompression(currentState = state, entries = []) {
-  const threshold = getEffectiveLorebookDedupTurnThreshold(currentState);
+function getAttachedLorebookEntryIdsSinceLastCompression(currentState = state, nextTurn = false) {
+  const threshold = getEffectiveLorebookDedupTurnThreshold(currentState, nextTurn);
   const ids = new Set();
   (Array.isArray(currentState?.conversation) ? currentState.conversation : []).forEach((message) => {
     if (!message || message.role !== "user") {
@@ -6340,41 +6426,27 @@ function getAttachedLorebookEntryIdsSinceLastCompression(currentState = state, e
   return ids;
 }
 
-function resolveTriggeredLorebookEntries(state, activeRoleCard, runtimeUserName = "", purpose = "reasoner") {
-  const activeCard = activeRoleCard || getActiveRoleCard(state);
-  if (!activeCard?.id) {
-    return [];
-  }
-  if (hasKeepWorldDirective(getLatestUserMessage(state)?.content)) {
-    return [];
-  }
+function matchAvailableLorebookEntries(state, activeCard, sourceText, runtimeUserName = "", nextTurn = false) {
+  if (!activeCard?.id || !sourceText) return [];
   const resolvedUserName = resolveUserDisplayName(state?.userProfile, runtimeUserName);
   const lorebooks = getRenderedRoleCardLorebookEntries(state, activeCard, resolvedUserName);
-  if (lorebooks.length === 0) {
-    return [];
-  }
+  const alreadyAttachedEntryIds = getAttachedLorebookEntryIdsSinceLastCompression(state, nextTurn);
+  return lorebooks.filter((entry) =>
+    entry.enabled !== false &&
+    !isPermanentLorebookEntry(entry) &&
+    !alreadyAttachedEntryIds.has(getLorebookEntryIdentity(entry)) &&
+    doesLorebookEntryMatchSource(entry, sourceText)
+  );
+}
 
-  const sourceText = getLorebookContextSource(state, runtimeUserName, purpose);
-  if (!sourceText) {
-    return [];
-  }
-
-  const alreadyAttachedEntryIds = getAttachedLorebookEntryIdsSinceLastCompression(state, lorebooks);
-  return lorebooks.filter((entry) => {
-    if (entry.enabled === false) {
-      return false;
-    }
-    if (isPermanentLorebookEntry(entry)) {
-      return false;
-    }
-    if (alreadyAttachedEntryIds.has(getLorebookEntryIdentity(entry))) {
-      return false;
-    }
-    if (!doesLorebookEntryMatchSource(entry, sourceText)) {
-      return false;
-    }
-    return passesLorebookProbability(entry, state);
-  });
+function resolveTriggeredLorebookEntries(state, activeRoleCard, runtimeUserName = "", purpose = "reasoner") {
+  if (hasKeepWorldDirective(getLatestUserMessage(state)?.content)) return [];
+  return matchAvailableLorebookEntries(
+    state,
+    activeRoleCard || getActiveRoleCard(state),
+    getLorebookContextSource(state, runtimeUserName, purpose),
+    runtimeUserName
+  ).filter((entry) => passesLorebookProbability(entry, state));
 }
 
 function getPermanentRoleCardLorebookEntries(state, activeRoleCard, runtimeUserName = "", purpose = "reasoner") {
@@ -6440,9 +6512,20 @@ function formatLorebookTriggerNotice(names = []) {
   return normalized.length > 0 ? `【!! 世界書觸發了 ${normalized.join("、")}】` : "";
 }
 
-function formatLorebookKeepReminder(names = []) {
-  return Array.isArray(names) && names.length > 0
-    ? "如果不想觸發世界書，請在下一次對話中加入 {{保持世界}}"
+function formatNextTurnLorebookNotice(currentState, assistantContent, runtimeUserName = "") {
+  if (hasActiveAssistantTarget(currentState)) return "";
+  const matches = matchAvailableLorebookEntries(
+    currentState,
+    getActiveRoleCard(currentState),
+    safeText(assistantContent),
+    runtimeUserName,
+    true
+  );
+  const names = getAppliedLorebookEntryNames(matches.filter((entry) =>
+    normalizeLorebookProbability(entry.probability, 100) > 0
+  ));
+  return names.length > 0
+    ? `下一輪可能觸發世界書：${names.join("、")}。要略過，請在下一次輸入加入 {{保持世界}}。`
     : "";
 }
 
@@ -7433,7 +7516,6 @@ function attachTriggeredLorebooksToUserMessage(message, currentState = state, ru
     .filter(Boolean);
   message.lorebookTriggeredEntryNames = appliedLorebookNames;
   message.lorebookTriggerNotice = formatLorebookTriggerNotice(appliedLorebookNames);
-  message.lorebookKeepReminder = formatLorebookKeepReminder(appliedLorebookNames);
   message.modelContent = appendUserIdentityTextToContent(
     [
       prependDiscordPlayerSlotToUserContent(baseModelContent, playerSlot),
@@ -7751,12 +7833,20 @@ function getActiveModularPromptConfig(currentState = null) {
 
 function formatModularRoleContext(state, activeRoleCard, resolvedUserName = "", options = {}) {
   const includeLorebooks = options.includeLorebooks !== false;
+  const plain = options.plain === true;
   const runtimeUserName = options.runtimeUserName || resolvedUserName;
   const purpose = options.purpose || "reasoner";
   const permanentLorebookEntries = getPermanentRoleCardLorebookEntries(state, activeRoleCard, runtimeUserName, purpose);
   const lorebooksBlock = includeLorebooks
     ? formatTriggeredLorebooksForPrompt(state, activeRoleCard, runtimeUserName, purpose)
     : "";
+  if (plain) {
+    const roleCard = renderRoleCardWithUser(activeRoleCard, resolvedUserName);
+    return [
+      formatRoleCardForPrompt(roleCard, { includeOpeningDialogue: false, permanentLorebookEntries }),
+      lorebooksBlock
+    ].filter(Boolean).join("\n");
+  }
   if (isNoRoleCard(activeRoleCard)) {
     const roleCard = renderRoleCardWithUser(activeRoleCard, resolvedUserName);
     return [
@@ -7812,8 +7902,10 @@ function buildCacheableDialogueMessages(messages = []) {
     .filter(Boolean);
 }
 
-function getCompletedDialogueRoundsBeforeLatestUser(currentState, latestUserMessageId = "") {
-  const latestUserIndex = findLatestUserIndex(currentState, latestUserMessageId);
+function getCompletedDialogueRoundsBeforeLatestUser(currentState, latestUserMessageId = "", includeLatestRound = false) {
+  const latestUserIndex = includeLatestRound
+    ? currentState.conversation.length
+    : findLatestUserIndex(currentState, latestUserMessageId);
   if (latestUserIndex <= 0) {
     return [];
   }
@@ -9292,21 +9384,18 @@ function buildSimpleCompressedReasonerStaticSystemPrompt(currentState, runtimeUs
   const resolvedUserName = resolveUserDisplayName(currentState.userProfile, runtimeUserName);
   const templateVariables = createTemplateVariables(currentState, runtimeUserName, activeRoleCard);
   const activeConfig = config || getActiveModularPromptConfig(currentState);
-  return [
-    "【主要規則】",
+  return composeReasonerSystemPrompt([
     finalizePromptTemplate(activeConfig.reasonerHistory.mainRules, templateVariables),
     formatModularRoleContext(currentState, activeRoleCard, resolvedUserName, {
       includeIdentityHeader: false,
       includeIdentityContent: false,
       includeLorebooks: false,
       runtimeUserName,
-      purpose: "reasoner"
+      purpose: "reasoner",
+      plain: true
     }),
-    "【輸出規則】",
-    finalizePromptTemplate(activeConfig.reasonerHistory.contextRules, templateVariables),
-    "【處理要求】",
-    "後續獨立 user message 會提供目前模型內容；最近對話會以獨立 user/assistant messages 提供，角色由 API message role 表示，訊息內容不會加入回合編號。本輪 user message 可能會按順序包含：目前輸入者、這一輪 user 的內容、已啟用大模型的追加詞、統計時間、觸發世界書 Lorebooks、自訂補充。請根據主要規則、角色卡、目前模型內容、最近對話與輸出規則輸出正文。"
-  ].filter(Boolean).join("\n");
+    finalizePromptTemplate(activeConfig.reasonerHistory.contextRules, templateVariables)
+  ], currentState.jailbreakContent, getChatApiProvider());
 }
 
 function buildSimpleCompressedReasonerCompressionMessage(currentState) {
@@ -9349,14 +9438,17 @@ function getSimpleCompressedContextMessages(currentState, runtimeUserName = "") 
 function buildSimpleCompressedReasonerMessages(currentState, runtimeUserName = "") {
   const supportMessage = buildSimpleCompressedReasonerSupportMessage(currentState, runtimeUserName);
   const compressionMessage = buildSimpleCompressedReasonerCompressionMessage(currentState);
-  return composeReasonerRequestMessages({
-    systemPrompt: buildSimpleCompressedReasonerStaticSystemPrompt(currentState, runtimeUserName),
-    compressionMessage,
-    supportMessage,
-    dialogueMessages: buildCacheableDialogueMessages(
-      getSimpleCompressedContextMessages(currentState, runtimeUserName)
-    )
-  });
+  return appendAssistantContinuationMessage(
+    composeReasonerRequestMessages({
+      systemPrompt: buildSimpleCompressedReasonerStaticSystemPrompt(currentState, runtimeUserName),
+      compressionMessage,
+      supportMessage,
+      dialogueMessages: buildCacheableDialogueMessages(
+        getSimpleCompressedContextMessages(currentState, runtimeUserName)
+      )
+    }),
+    currentState.assistantContinuation
+  );
 }
 
 function buildModularPromptPreview(currentState, mode = "single", configInput = {}) {
@@ -9509,10 +9601,17 @@ function buildCharacterCardCreationAssistantMessages(state) {
 
 function normalizeChatApiProvider(value = "") {
   const normalized = safeText(value).toLowerCase().replace(/[-\s]+/g, "_");
-  if (["zhipu", "glm", "bigmodel"].includes(normalized)) {
-    return "zhipu";
-  }
-  if (["deepseek", "openai", "gemini", "openrouter", "custom"].includes(normalized)) {
+  const aliases = {
+    glm: "zhipu", bigmodel: "zhipu", alibaba: "qwen", dashscope: "qwen", model_studio: "qwen",
+    moonshot: "kimi", grok: "xai", modelark: "byteplus", byte_plus: "byteplus",
+    meta_ai: "meta", meta_model_api: "meta", tencent_hunyuan: "hunyuan",
+    tencent_tokenhub: "tokenhub", token_hub: "tokenhub", tencent_maas: "tokenhub"
+  };
+  if (aliases[normalized]) return aliases[normalized];
+  if ([
+    "deepseek", "openai", "gemini", "zhipu", "openrouter", "qwen", "kimi", "xai", "mistral",
+    "byteplus", "minimax", "cohere", "perplexity", "meta", "hunyuan", "tokenhub", "custom"
+  ].includes(normalized)) {
     return normalized;
   }
   return DEFAULT_CHAT_API_PROVIDER;
@@ -9524,22 +9623,25 @@ function getChatApiProvider() {
 
 function getDefaultChatApiBaseUrl(provider = getChatApiProvider()) {
   const normalizedProvider = normalizeChatApiProvider(provider);
-  if (normalizedProvider === "openrouter") {
-    return "https://openrouter.ai/api/v1";
-  }
-  if (normalizedProvider === "openai") {
-    return "https://api.openai.com/v1";
-  }
-  if (normalizedProvider === "gemini") {
-    return "https://generativelanguage.googleapis.com/v1beta/openai";
-  }
-  if (normalizedProvider === "zhipu") {
-    return "https://open.bigmodel.cn/api/paas/v4";
-  }
-  if (normalizedProvider === "custom") {
-    return "";
-  }
-  return "https://api.deepseek.com";
+  return {
+    deepseek: "https://api.deepseek.com",
+    openai: "https://api.openai.com/v1",
+    gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
+    zhipu: "https://open.bigmodel.cn/api/paas/v4",
+    openrouter: "https://openrouter.ai/api/v1",
+    qwen: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    kimi: "https://api.moonshot.ai/v1",
+    xai: "https://api.x.ai/v1",
+    mistral: "https://api.mistral.ai/v1",
+    byteplus: "https://ark.ap-southeast.bytepluses.com/api/v3",
+    minimax: "https://api.minimax.io/v1",
+    cohere: "https://api.cohere.ai/compatibility/v1",
+    perplexity: "https://api.perplexity.ai/orchestrator/v1",
+    meta: "https://api.meta.ai/v1",
+    hunyuan: "https://api.hunyuan.cloud.tencent.com/v1",
+    tokenhub: "https://tokenhub.tencentmaas.com/v1",
+    custom: ""
+  }[normalizedProvider] ?? "https://api.deepseek.com";
 }
 
 function getChatApiBaseUrl() {
@@ -9561,68 +9663,50 @@ function getChatApiCompletionsUrl() {
   return getChatApiCompletionsUrlFromBaseUrl(getChatApiBaseUrl());
 }
 
-function getChatImageInputMode(envSource = process.env) {
-  return normalizeChatImageInputMode(
-    envObjectFirstText(envSource, ["CHAT_IMAGE_INPUT_MODE"], "main")
-  );
-}
-
 function buildConversationModelMessageContent(content = "", message = {}) {
-  return getChatImageInputMode() === "specialist"
-    ? safeText(content)
-    : buildMultimodalMessageContent(content, message);
+  return buildMultimodalMessageContent(content, message);
 }
 
-function resolveChatImageApiConfig(envSource = process.env) {
+function resolveModelApiConfig(envSource = process.env) {
   const provider = normalizeChatApiProvider(
-    envObjectFirstText(envSource, ["CHAT_IMAGE_API_PROVIDER"], DEFAULT_CHAT_API_PROVIDER)
+    envObjectFirstText(envSource, ["CHAT_MODEL_API_PROVIDER"], DEFAULT_CHAT_API_PROVIDER)
   );
   const baseUrl = provider !== "custom" ? getDefaultChatApiBaseUrl(provider) : envObjectFirstText(
     envSource,
-    ["CHAT_IMAGE_API_BASE_URL"],
+    ["CHAT_MODEL_API_BASE_URL"],
     getDefaultChatApiBaseUrl(provider)
   );
   const completionsUrl = getChatApiCompletionsUrlFromBaseUrl(baseUrl);
-  const configuredModel = envObjectFirstText(envSource, ["CHAT_IMAGE_API_MODEL"], "");
+  const configuredModel = envObjectFirstText(envSource, ["CHAT_MODEL_API_MODEL"], "");
   const reasoningEffort = resolveChatApiReasoningEffort(
     provider,
-    envObjectFirstText(envSource, ["CHAT_IMAGE_API_REASONING_EFFORT"], ""),
+    envObjectFirstText(envSource, ["CHAT_MODEL_API_REASONING_EFFORT"], ""),
     configuredModel
   );
-  const temperatureText = envObjectFirstText(envSource, ["CHAT_IMAGE_API_TEMPERATURE"], "");
+  const temperatureText = envObjectFirstText(envSource, ["CHAT_MODEL_API_TEMPERATURE"], "");
   const parsedTemperature = Number(temperatureText);
   const temperature = temperatureText && Number.isFinite(parsedTemperature)
     ? Math.min(2, Math.max(0, parsedTemperature))
     : null;
-  const requestTimeoutMs = Math.min(
-    envObjectFirstNumber(
-      envSource,
-      ["CHAT_IMAGE_API_REQUEST_TIMEOUT_MS", "CHAT_API_REQUEST_TIMEOUT_MS"],
-      getChatApiRequestTimeoutMs()
-    ),
-    getChatApiRequestTimeoutMs()
-  );
+  const configuredMaxTokens = envObjectFirstNumber(envSource, ["CHAT_MODEL_API_MAX_TOKENS"], 32000);
   return {
     provider,
-    apiKey: envObjectFirstText(envSource, ["CHAT_IMAGE_API_KEY"], ""),
-    openrouterProvider: envObjectFirstText(envSource, ["CHAT_IMAGE_API_OPENROUTER_PROVIDER"], ""),
+    apiKey: envObjectFirstText(envSource, ["CHAT_MODEL_API_KEY"], ""),
+    openrouterProvider: envObjectFirstText(envSource, ["CHAT_MODEL_API_OPENROUTER_PROVIDER"], ""),
     baseUrl,
     completionsUrl,
     configuredModel,
     model: resolveChatApiModelForEndpoint(configuredModel, "", completionsUrl, provider),
     reasoningEffort,
-    temperature: reasoningEffort && reasoningEffort !== "none" ? null : temperature,
-    requestTimeoutMs
+    temperature,
+    maxTokensParamName: resolveChatApiMaxTokensParamName(
+      provider,
+      envObjectFirstText(envSource, ["CHAT_MODEL_API_MAX_TOKENS_PARAM"], "max_tokens")
+    ),
+    maxTokens: Math.max(1, Math.floor(configuredMaxTokens)),
+    failureRetryCount: normalizeChatApiRetryCount(envObjectFirstText(envSource, ["CHAT_MODEL_API_RETRY_COUNT"], "3")),
+    requestTimeoutMs: envObjectFirstNumber(envSource, ["CHAT_MODEL_API_REQUEST_TIMEOUT_MS"], 600000)
   };
-}
-
-function resolveModelApiConfig(envSource = process.env) {
-  const mapped = { ...envSource };
-  mapped.CHAT_IMAGE_API_REQUEST_TIMEOUT_MS = "";
-  for (const suffix of ["PROVIDER", "BASE_URL", "MODEL", "KEY", "OPENROUTER_PROVIDER", "REASONING_EFFORT", "TEMPERATURE"]) {
-    mapped[`CHAT_IMAGE_API_${suffix}`] = envSource[`CHAT_MODEL_API_${suffix}`] || "";
-  }
-  return resolveChatImageApiConfig(mapped);
 }
 
 function useSpecialistModelApi(purpose = "", envSource = process.env) {
@@ -9676,14 +9760,13 @@ function getChatApiTemperature(purpose = "chat", temperature = null) {
   }
   const temperatureKeys = ["CHAT_API_TEMPERATURE", "CONVERSATION_API_TEMPERATURE"];
   const hasExplicitTemperature = temperatureKeys.some((key) => Object.prototype.hasOwnProperty.call(process.env, key));
-  const envTemperature = Number(
+  const configuredTemperature =
     safeText(process.env.CHAT_API_TEMPERATURE) ||
     safeText(process.env.CONVERSATION_API_TEMPERATURE) ||
     (!hasExplicitTemperature
       ? getAppDefaultEnvText("CHAT_API_TEMPERATURE") || getAppDefaultEnvText("CONVERSATION_API_TEMPERATURE")
-      : "") ||
-    ""
-  );
+      : "");
+  const envTemperature = configuredTemperature ? Number(configuredTemperature) : NaN;
   return Number.isFinite(envTemperature) ? envTemperature : CHAT_API_TEMPERATURE;
 }
 
@@ -9817,13 +9900,19 @@ function buildChatApiLengthRetryMessages(messages, partialContent = "", purpose 
   ];
 }
 
-function resolveChatApiMaxTokens({ purpose = "reasoner_history_chat", maxTokens, model = "" } = {}) {
+function resolveChatApiMaxTokens({ purpose = "reasoner_history_chat", maxTokens, model = "", environmentMaxTokens = null } = {}) {
   const resolvedModel = safeText(model) || getChatApiModel(purpose);
   const modelCap = getChatApiMaxTokensCap(resolvedModel);
   const isCompressionPurpose = isContextCompressionPurpose(purpose);
+  const envMaxTokens = Number.isFinite(environmentMaxTokens)
+    ? environmentMaxTokens
+    : envFirstNumber(["CHAT_API_MAX_TOKENS", "CONVERSATION_API_MAX_TOKENS", "DEEPSEEK_MAX_TOKENS"], 0);
+  const configuredCap = Number.isFinite(envMaxTokens) && envMaxTokens > 0
+    ? Math.min(Math.floor(envMaxTokens), modelCap)
+    : modelCap;
 
   if (Number.isFinite(maxTokens) && maxTokens > 0) {
-    return Math.min(Math.floor(maxTokens), modelCap);
+    return Math.min(Math.floor(maxTokens), configuredCap);
   }
 
   if (isModelImagePromptPurpose(purpose)) {
@@ -9831,13 +9920,8 @@ function resolveChatApiMaxTokens({ purpose = "reasoner_history_chat", maxTokens,
       ["MODEL_IMAGE_PROMPT_MAX_TOKENS", "NOVELAI_IMAGE_PROMPT_MAX_TOKENS"],
       12000
     );
-    return Math.min(Math.max(1024, Math.floor(imagePromptMaxTokens)), modelCap);
+    return Math.min(Math.max(1024, Math.floor(imagePromptMaxTokens)), configuredCap);
   }
-
-  const envMaxTokens = envFirstNumber(
-    ["CHAT_API_MAX_TOKENS", "CONVERSATION_API_MAX_TOKENS", "DEEPSEEK_MAX_TOKENS"],
-    0
-  );
   const preferredEnvMaxTokens = envMaxTokens;
   if (
     Number.isFinite(preferredEnvMaxTokens) &&
@@ -9849,7 +9933,7 @@ function resolveChatApiMaxTokens({ purpose = "reasoner_history_chat", maxTokens,
       purpose === "character_card_creation_assistant_chat"
     )
   ) {
-    return Math.min(Math.floor(preferredEnvMaxTokens), modelCap);
+    return configuredCap;
   }
 
   if (
@@ -9858,9 +9942,9 @@ function resolveChatApiMaxTokens({ purpose = "reasoner_history_chat", maxTokens,
     purpose === "chat_expand" ||
     purpose === "character_card_creation_assistant_chat"
   ) {
-    return Math.min(32000, modelCap);
+    return Math.min(32000, configuredCap);
   }
-  return Math.min(700, modelCap);
+  return Math.min(700, configuredCap);
 }
 
 function extractChatApiMessageText(content) {
@@ -10154,8 +10238,8 @@ function getAssistantLorebookTriggerNotice(message) {
   return safeText(message?.extra?.lorebookTriggerNotice || message?.lorebookTriggerNotice);
 }
 
-function getAssistantLorebookKeepReminder(message) {
-  return safeText(message?.extra?.lorebookKeepReminder || message?.lorebookKeepReminder);
+function getAssistantNextTurnLorebookNotice(message) {
+  return safeText(message?.lorebookNextTurnNotice || message?.extra?.lorebookNextTurnNotice);
 }
 
 function formatAssistantMessageForUserDisplay(message) {
@@ -10167,7 +10251,7 @@ function formatAssistantMessageForUserDisplay(message) {
     content = [COMPRESSION_USER_NOTICE_TEXT, content].filter(Boolean).join("\n\n");
   }
   return localizeSystemText(
-    [content, getAssistantAutoTimeWarning(message), getAssistantLorebookKeepReminder(message)]
+    [content, getAssistantAutoTimeWarning(message), getAssistantNextTurnLorebookNotice(message)]
       .filter(Boolean)
       .join("\n\n"),
     getUiLanguage()
@@ -10248,56 +10332,41 @@ function getMissingChatApiKeyPlaceholder(purpose = "chat") {
   return "尚未設定 CHAT_API_KEY / 對話 API Key，這是本地回覆佔位訊息。";
 }
 
-function getChatApiMaxTokensParamName() {
-  return normalizeChatApiMaxTokensParamName(
+function getChatApiMaxTokensParamName(provider = getChatApiProvider()) {
+  return resolveChatApiMaxTokensParamName(
+    provider,
     envFirstText(["CHAT_API_MAX_TOKENS_PARAM", "CONVERSATION_API_MAX_TOKENS_PARAM"], "max_tokens")
   );
 }
 
 function getChatApiProviderModelAliases(provider = DEFAULT_CHAT_API_PROVIDER) {
   const normalizedProvider = normalizeChatApiProvider(provider);
-  if (normalizedProvider === "openrouter") {
-    return ["OPENROUTER_MODEL"];
-  }
-  if (normalizedProvider === "openai") {
-    return ["OPENAI_MODEL"];
-  }
-  if (normalizedProvider === "gemini") {
-    return ["GEMINI_MODEL"];
-  }
-  if (normalizedProvider === "deepseek") {
-    return ["DEEPSEEK_MODEL"];
-  }
-  if (normalizedProvider === "zhipu") {
-    return ["ZHIPU_MODEL", "GLM_MODEL"];
-  }
-  if (normalizedProvider === "custom") {
-    return ["CUSTOM_MODEL"];
-  }
-  return [];
+  return {
+    deepseek: ["DEEPSEEK_MODEL"], openai: ["OPENAI_MODEL"], gemini: ["GEMINI_MODEL"],
+    zhipu: ["ZHIPU_MODEL", "GLM_MODEL"], openrouter: ["OPENROUTER_MODEL"],
+    qwen: ["QWEN_MODEL", "DASHSCOPE_MODEL"], kimi: ["KIMI_MODEL", "MOONSHOT_MODEL"],
+    xai: ["XAI_MODEL", "GROK_MODEL"], mistral: ["MISTRAL_MODEL"],
+    byteplus: ["BYTEPLUS_MODEL", "MODELARK_MODEL"], minimax: ["MINIMAX_MODEL"],
+    cohere: ["COHERE_MODEL"], perplexity: ["PERPLEXITY_MODEL"],
+    meta: ["META_MODEL", "META_API_MODEL"],
+    hunyuan: ["HUNYUAN_MODEL", "TENCENT_HUNYUAN_MODEL"],
+    tokenhub: ["TOKENHUB_MODEL", "TENCENT_TOKENHUB_MODEL"], custom: ["CUSTOM_MODEL"]
+  }[normalizedProvider] || [];
 }
 
 function getChatApiProviderBaseUrlAliases(provider = DEFAULT_CHAT_API_PROVIDER) {
   const normalizedProvider = normalizeChatApiProvider(provider);
-  if (normalizedProvider === "openrouter") {
-    return ["OPENROUTER_BASE_URL"];
-  }
-  if (normalizedProvider === "openai") {
-    return ["OPENAI_BASE_URL"];
-  }
-  if (normalizedProvider === "gemini") {
-    return ["GEMINI_BASE_URL"];
-  }
-  if (normalizedProvider === "deepseek") {
-    return ["DEEPSEEK_BASE_URL"];
-  }
-  if (normalizedProvider === "zhipu") {
-    return ["ZHIPU_BASE_URL", "BIGMODEL_BASE_URL"];
-  }
-  if (normalizedProvider === "custom") {
-    return ["CUSTOM_API_BASE_URL"];
-  }
-  return [];
+  return {
+    deepseek: ["DEEPSEEK_BASE_URL"], openai: ["OPENAI_BASE_URL"], gemini: ["GEMINI_BASE_URL"],
+    zhipu: ["ZHIPU_BASE_URL", "BIGMODEL_BASE_URL"], openrouter: ["OPENROUTER_BASE_URL"],
+    qwen: ["QWEN_BASE_URL", "DASHSCOPE_BASE_URL"], kimi: ["KIMI_BASE_URL", "MOONSHOT_BASE_URL"],
+    xai: ["XAI_BASE_URL", "GROK_BASE_URL"], mistral: ["MISTRAL_BASE_URL"],
+    byteplus: ["BYTEPLUS_BASE_URL", "MODELARK_BASE_URL"], minimax: ["MINIMAX_BASE_URL"],
+    cohere: ["COHERE_BASE_URL"], perplexity: ["PERPLEXITY_BASE_URL"],
+    meta: ["META_BASE_URL", "META_API_BASE_URL"],
+    hunyuan: ["HUNYUAN_BASE_URL", "TENCENT_HUNYUAN_BASE_URL"],
+    tokenhub: ["TOKENHUB_BASE_URL", "TENCENT_TOKENHUB_BASE_URL"], custom: ["CUSTOM_API_BASE_URL"]
+  }[normalizedProvider] || [];
 }
 
 function resolveChatApiTestConfig(envSource = {}) {
@@ -10322,7 +10391,8 @@ function resolveChatApiTestConfig(envSource = {}) {
     ["CHAT_API_TEST_TIMEOUT_MS", "CHAT_API_REQUEST_TIMEOUT_MS", "CHAT_API_TIMEOUT_MS", "CONVERSATION_API_TIMEOUT_MS", "DEEPSEEK_REQUEST_TIMEOUT_MS"],
     getChatApiRequestTimeoutMs()
   );
-  const maxTokensParamName = normalizeChatApiMaxTokensParamName(
+  const maxTokensParamName = resolveChatApiMaxTokensParamName(
+    provider,
     envObjectFirstText(envSource, ["CHAT_API_MAX_TOKENS_PARAM", "CONVERSATION_API_MAX_TOKENS_PARAM"], "max_tokens")
   );
   const reasoningEffort = getChatApiReasoningEffort(envSource, provider);
@@ -10379,8 +10449,9 @@ async function testChatApiConnection(envSource = {}) {
     openrouterProvider: config.openrouterProvider,
     reasoningEffort: config.reasoningEffort,
     model: config.model,
-    maxTokens: config.provider === "gemini" ? 4096
-      : ["deepseek", "zhipu"].includes(config.provider) && config.reasoningEffort !== "none" ? 1024 : 8,
+    maxTokens: ["deepseek", "zhipu"].includes(config.provider) && config.reasoningEffort !== "none" ? 1024
+      : config.reasoningEffort !== "none" && ["gemini", "openai", "qwen", "kimi", "xai", "mistral", "byteplus",
+        "minimax", "cohere", "perplexity", "meta", "tokenhub", "openrouter"].includes(config.provider) ? 4096 : 8,
     maxTokensParamName: config.maxTokensParamName,
     messages: [
       {
@@ -10473,244 +10544,6 @@ async function testChatApiConnection(envSource = {}) {
   };
 }
 
-function validateChatImageApiConfig(config = {}) {
-  if (!config.apiKey) {
-    throw new Error("圖片處理 API 未設定 Key。");
-  }
-  if (!config.completionsUrl) {
-    throw new Error("圖片處理 API Base URL 未設定。");
-  }
-  if (!config.model && !isDeploymentChatCompletionsUrl(config.completionsUrl)) {
-    throw new Error("圖片處理 API 未設定模型。");
-  }
-}
-
-function buildChatImageUnderstandingMessages(images = [], userContent = "") {
-  const normalizedImages = (Array.isArray(images) ? images : [])
-    .slice(0, DEFAULT_CHAT_IMAGE_ATTACHMENT_MAX_COUNT);
-  const prompt = [
-    "請分析本次附加的圖片，提供可直接交給另一個文字模型使用的客觀描述。",
-    "依圖片順序說明人物、物件、可辨識文字、場景、動作，以及多張圖片之間的關係。",
-    "不要回答使用者問題、不要續寫故事，也不要聲稱看不到圖片。",
-    safeText(userContent) ? `使用者同時輸入：${safeText(userContent)}` : ""
-  ].filter(Boolean).join("\n");
-  return [
-    {
-      role: "system",
-      content: "你是圖片理解模型。請準確描述圖片可見內容，不推測看不到的資訊。"
-    },
-    {
-      role: "user",
-      content: buildMultimodalMessageContent(prompt, { images: normalizedImages })
-    }
-  ];
-}
-
-async function requestChatImageUnderstanding({
-  envSource = process.env,
-  images = [],
-  userContent = "",
-  targetState = null,
-  trackGeneration = false,
-  writeLog = false,
-  maxTokens = DEFAULT_CHAT_IMAGE_API_MAX_TOKENS,
-  requestTimeoutMs = null
-} = {}) {
-  const config = resolveChatImageApiConfig(envSource);
-  validateChatImageApiConfig(config);
-  const wordRules = writeLog ? normalizeWordReplacements(targetState?.wordReplacements) : normalizeWordReplacements(null);
-  const messages = prepareWordReplacementMessages(buildChatImageUnderstandingMessages(images, userContent), wordRules);
-  const requestMessages = sanitizeChatApiMessagesForLog(messages);
-  const logModel = config.model || config.configuredModel || "deployment";
-  const accountingEndpoint = config.provider === "custom" ? normalizePricingEndpoint(config.provider, config.completionsUrl) : config.openrouterProvider;
-  const requestBody = adaptChatApiRequestBody(buildChatApiRequestBody({
-    provider: config.provider,
-    openrouterProvider: config.openrouterProvider,
-    reasoningEffort: config.reasoningEffort,
-    model: config.model,
-    temperature: config.temperature,
-    maxTokens,
-    messages
-  }), config.completionsUrl);
-  const appendImageLog = (entry) => {
-    if (writeLog && targetState) {
-      appendAiLogToState({
-        purpose: "image_understanding",
-        model: logModel,
-        temperature: config.temperature,
-        maxTokens,
-        requestMessages,
-        networkRetryCount: 0,
-        lengthRetryCount: 0,
-        emptyRetryCount: 0,
-        createdAt: nowIso(),
-        ...entry
-      }, targetState);
-    }
-  };
-  const { controller, generationEntry, cleanup, timeoutMs: effectiveTimeoutMs } = createTimeoutController(
-    Number.isFinite(requestTimeoutMs) ? requestTimeoutMs : config.requestTimeoutMs,
-    {
-      trackGeneration,
-      purpose: "image_understanding"
-    }
-  );
-
-  let response;
-  try {
-    const fetchImageApi = config.provider === "gemini"
-      ? (url, options) => fetchGeminiNative(url, options, (target, init) => fetchModelApi(target, init, envSource))
-      : (url, options) => fetchModelApi(url, options, envSource);
-    response = await fetchImageApi(config.completionsUrl, {
-      method: "POST",
-      headers: buildChatApiRequestHeaders(config.apiKey, config.completionsUrl),
-      signal: controller.signal,
-      body: JSON.stringify(requestBody)
-    });
-  } catch (error) {
-    cleanup();
-    if (generationEntry?.stoppedByUser || isGenerationStoppedError(error)) {
-      throw createGenerationStoppedError();
-    }
-    const message = formatFetchErrorMessage(error, generationEntry, effectiveTimeoutMs);
-    appendImageLog({ responseText: "", error: message, status: "error" });
-    throw new Error(`圖片處理 API 請求失敗：${message}`);
-  }
-
-  let responseText = "";
-  try {
-    responseText = await response.text();
-  } catch (error) {
-    cleanup();
-    if (generationEntry?.stoppedByUser || isGenerationStoppedError(error)) {
-      throw createGenerationStoppedError();
-    }
-    const message = formatFetchErrorMessage(error, generationEntry, effectiveTimeoutMs);
-    appendImageLog({ responseText: "", error: message, status: "error" });
-    throw new Error(`圖片處理 API 回應讀取失敗：${message}`);
-  }
-  cleanup();
-  throwIfGenerationStopped(generationEntry);
-
-  let payload = null;
-  try {
-    payload = responseText ? JSON.parse(responseText) : null;
-  } catch {
-    payload = null;
-  }
-  if (!response.ok) {
-    const detail = safeText(payload?.error?.message || responseText).replace(/\s+/gu, " ").slice(0, 1000);
-    const message = `HTTP ${response.status}${detail ? ` ${detail}` : ""}`;
-    appendImageLog({ responseText, error: message, status: "error" });
-    throw new Error(`圖片處理 API 失敗：${message}`);
-  }
-  if (!payload) {
-    appendImageLog({ responseText, error: "回應不是有效 JSON", status: "error" });
-    throw new Error("圖片處理 API 回應不是有效 JSON。");
-  }
-
-  const content = restoreReplacedWords(extractChatApiMessageText(payload?.choices?.[0]?.message?.content), wordRules).trim();
-  const finishReason = safeText(payload?.choices?.[0]?.finish_reason);
-  if (!content) {
-    appendImageLog({ responseText, finishReason, usage: normalizeAiUsage(payload?.usage, config.provider, accountingEndpoint), error: "回傳空白內容", status: "error" });
-    throw new Error("圖片處理 API 回傳空白內容。");
-  }
-
-  appendImageLog({
-    responseText: content,
-    finishReason,
-    usage: normalizeAiUsage(payload?.usage, config.provider, accountingEndpoint),
-    status: "success"
-  });
-  return {
-    content,
-    provider: config.provider,
-    model: logModel,
-    usage: normalizeAiUsage(payload?.usage, config.provider, accountingEndpoint)
-  };
-}
-
-async function testChatImageApiConnection(envSource = {}) {
-  const startedAt = Date.now();
-  const config = resolveChatImageApiConfig(envSource);
-  const publicConfig = {
-    provider: config.provider,
-    baseUrl: config.baseUrl,
-    model: config.configuredModel || (isDeploymentChatCompletionsUrl(config.completionsUrl) ? "deployment" : "")
-  };
-  try {
-    const result = await requestChatImageUnderstanding({
-      envSource,
-      images: [{
-        imageUrl: CHAT_IMAGE_API_TEST_IMAGE,
-        contentType: "image/png",
-        fileName: "connection-test.png"
-      }],
-      userContent: "這是連接測試圖片，請簡短描述。",
-      maxTokens: 1024,
-      requestTimeoutMs: config.requestTimeoutMs
-    });
-    return {
-      ok: true,
-      message: `圖片讀取成功（${Date.now() - startedAt}ms）。`,
-      durationMs: Date.now() - startedAt,
-      responsePreview: result.content.slice(0, 120),
-      ...publicConfig
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      message: `連接失敗：${safeText(error?.message) || "未知錯誤"}`,
-      durationMs: Date.now() - startedAt,
-      ...publicConfig
-    };
-  }
-}
-
-async function prepareUserMessageImagesForModel({
-  state: currentState,
-  userMessage,
-  storedUserContent
-} = {}) {
-  if (getChatImageInputMode() !== "specialist") {
-    return null;
-  }
-  const images = getMessageChatImages(userMessage).slice(0, getChatImageAttachmentMaxCount());
-  if (images.length === 0) {
-    return null;
-  }
-
-  const fingerprint = createChatImageAnalysisFingerprint(images, storedUserContent);
-  const existing = getMessageImageAnalysis(userMessage);
-  let analysis = existing?.fingerprint === fingerprint ? existing : null;
-  if (!analysis) {
-    delete userMessage.imageAnalysis;
-    if (userMessage.extra && typeof userMessage.extra === "object") {
-      delete userMessage.extra.imageAnalysis;
-    }
-    const result = await requestChatImageUnderstanding({
-      images,
-      userContent: storedUserContent,
-      targetState: currentState,
-      trackGeneration: true,
-      writeLog: true
-    });
-    analysis = {
-      fingerprint,
-      content: result.content,
-      provider: result.provider,
-      model: result.model,
-      createdAt: nowIso()
-    };
-    userMessage.imageAnalysis = analysis;
-  }
-
-  const preparedContent = safeText(userMessage.modelContent || userMessage.extra?.modelContent || storedUserContent);
-  userMessage.modelContent = appendChatImageAnalysisToModelContent(preparedContent, analysis.content);
-  userMessage.preparedModelContent = true;
-  return analysis;
-}
-
 async function callChatApiCompletionRaw({
   messages,
   temperature = null,
@@ -10730,8 +10563,13 @@ async function callChatApiCompletionRaw({
   const apiKey = modelApi ? modelApi.apiKey : getChatApiKey(purpose, targetState, conversationContextId);
   if (modelApi && !apiKey) throw new Error("大模型 API 未設定 Key，請先到環境設定填寫。");
   const model = modelApi ? modelApi.model : getChatApiModel(purpose);
-  const resolvedTemperature = modelApi ? modelApi.temperature : getChatApiTemperature(purpose, temperature);
-  const resolvedMaxTokens = resolveChatApiMaxTokens({ purpose, maxTokens, model });
+  let resolvedTemperature = modelApi ? modelApi.temperature : getChatApiTemperature(purpose, temperature);
+  const resolvedMaxTokens = resolveChatApiMaxTokens({
+    purpose,
+    maxTokens,
+    model,
+    environmentMaxTokens: modelApi?.maxTokens
+  });
   const wordRules = normalizeWordReplacements(targetState.wordReplacements);
   const localizedMessages = prepareWordReplacementMessages(localizeChatApiMessages(messages, getUiLanguage()), wordRules);
   const requestMessages = sanitizeChatApiMessagesForLog(localizedMessages);
@@ -10778,18 +10616,22 @@ async function callChatApiCompletionRaw({
     throw new Error(modelApi ? "尚未設定大模型 API 的模型。" : "尚未設定目前供應商的 API輸出模型，請取得模型清單後選擇或手動填寫。");
   }
   const apiProvider = modelApi ? modelApi.provider : getChatApiProvider();
+  const route = modelApi ? modelApi.openrouterProvider : envFirstText(["CHAT_API_OPENROUTER_PROVIDER"], "");
+  refreshRequestPricing(apiProvider, model, route);
   const requestBody = adaptChatApiRequestBody(buildChatApiRequestBody({
     provider: apiProvider,
-    openrouterProvider: modelApi ? modelApi.openrouterProvider : envFirstText(["CHAT_API_OPENROUTER_PROVIDER"], ""),
+    openrouterProvider: route,
     reasoningEffort: modelApi ? modelApi.reasoningEffort : getChatApiReasoningEffort(),
     model,
     temperature: resolvedTemperature,
     maxTokens: resolvedMaxTokens,
+    maxTokensParamName: modelApi ? modelApi.maxTokensParamName : getChatApiMaxTokensParamName(apiProvider),
     messages: localizedMessages,
     responseFormat
   }), completionsUrl);
+  resolvedTemperature = requestBody.temperature ?? null;
   let response;
-  const { controller, generationEntry, cleanup } = createTimeoutController(undefined, {
+  const { controller, generationEntry, cleanup } = createTimeoutController(modelApi?.requestTimeoutMs, {
     trackGeneration: true,
     purpose
   });
@@ -10799,7 +10641,7 @@ async function callChatApiCompletionRaw({
       headers: buildChatApiRequestHeaders(apiKey, completionsUrl),
       signal: controller.signal,
       body: JSON.stringify(requestBody)
-    }, { retries: normalizeChatApiRetryCount(process.env.CHAT_API_RETRY_COUNT), fetchImpl: apiProvider === "gemini" ? (url, options) => fetchGeminiNative(url, options, fetchModelApi) : fetchModelApi, onRetry: () => { networkRetryCount += 1; } });
+    }, { retries: modelApi ? modelApi.failureRetryCount : normalizeChatApiRetryCount(process.env.CHAT_API_RETRY_COUNT), fetchImpl: apiProvider === "gemini" ? (url, options) => fetchGeminiNative(url, options, fetchModelApi) : fetchModelApi, onRetry: () => { networkRetryCount += 1; } });
   } catch (error) {
     cleanup();
     const message = formatFetchErrorMessage(error, generationEntry);
@@ -10890,7 +10732,7 @@ async function callChatApiCompletionRaw({
   const reasoningContent = restoreReplacedWords(extractChatApiMessageText(message.reasoning_content), wordRules);
   const trimmed = safeText(content).trim();
   const trimmedReasoning = safeText(reasoningContent).trim();
-  const usage = normalizeAiUsage(payload?.usage, apiProvider, apiProvider === "custom" ? normalizePricingEndpoint(apiProvider, completionsUrl) : requestBody.provider?.only?.[0]);
+  const usage = normalizeAiUsage(payload?.usage, apiProvider, apiProvider === "custom" ? normalizeAccountingEndpoint(completionsUrl) : requestBody.provider?.only?.[0]);
 
   if (trimmed && /^(?:SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII|RECITATION|IMAGE_SAFETY|content_filter)$/iu.test(finishReason)) {
     const errorMessage = `模型回覆未完成（finish_reason: ${finishReason}），供應商已停止輸出。`;
@@ -11126,7 +10968,7 @@ async function callChatApiCompletionStreamRaw({
   const recordAttemptLog = (entry) => appendAiLog({ ...entry, networkRetryCount, lengthRetryCount: retryCount, emptyRetryCount });
   const apiKey = getChatApiKey(purpose);
   const model = getChatApiModel(purpose);
-  const resolvedTemperature = getChatApiTemperature(purpose, temperature);
+  let resolvedTemperature = getChatApiTemperature(purpose, temperature);
   const resolvedMaxTokens = resolveChatApiMaxTokens({ purpose, maxTokens, model });
   const wordRules = normalizeWordReplacements(state.wordReplacements);
   const localizedMessages = prepareWordReplacementMessages(localizeChatApiMessages(messages, getUiLanguage()), wordRules);
@@ -11180,16 +11022,20 @@ async function callChatApiCompletionStreamRaw({
     throw new Error("尚未設定目前供應商的 API輸出模型，請取得模型清單後選擇或手動填寫。");
   }
   const apiProvider = getChatApiProvider();
+  const route = envFirstText(["CHAT_API_OPENROUTER_PROVIDER"], "");
+  if (!suppressLog) refreshRequestPricing(apiProvider, model, route);
   const requestBody = adaptChatApiRequestBody(buildChatApiRequestBody({
     provider: apiProvider,
-    openrouterProvider: envFirstText(["CHAT_API_OPENROUTER_PROVIDER"], ""),
+    openrouterProvider: route,
     reasoningEffort: getChatApiReasoningEffort(),
     model,
     temperature: resolvedTemperature,
     maxTokens: resolvedMaxTokens,
+    maxTokensParamName: getChatApiMaxTokensParamName(apiProvider),
     messages: localizedMessages,
     stream: true
   }), completionsUrl);
+  resolvedTemperature = requestBody.temperature ?? null;
 
   let response;
   const { controller, generationEntry, cleanup } = createTimeoutController(undefined, {
@@ -11276,7 +11122,7 @@ async function callChatApiCompletionStreamRaw({
     const reasoningRestorer = createWordRestorer(wordRules, onReasoningDelta);
     streamed = await readChatApiStreamBody(response, {
       apiProvider,
-      apiEndpoint: apiProvider === "custom" ? normalizePricingEndpoint(apiProvider, completionsUrl) : requestBody.provider?.only?.[0],
+      apiEndpoint: apiProvider === "custom" ? normalizeAccountingEndpoint(completionsUrl) : requestBody.provider?.only?.[0],
       onReasoningDelta: (delta) => reasoningRestorer.push(delta),
       onContentDelta: (delta) => contentRestorer.push(delta)
     });
@@ -11540,11 +11386,14 @@ function isConversationTurnReady(currentState) {
   return Boolean(currentState?.aiSessionStarted && hasActiveConversationTarget(currentState));
 }
 
-function handleConversationGenerationError(error, { state: currentState } = {}) {
+function handleConversationGenerationError(error, { state: currentState, userMessage } = {}) {
   if (isGenerationStoppedError(error)) {
     throw error;
   }
-  const content = `模型呼叫失敗，已改用錯誤訊息回覆：${error?.message || "未知錯誤"}`;
+  const detail = safeText(error?.message) || "未知錯誤";
+  const content = getMessageChatImages(userMessage).length > 0
+    ? `圖片處理失敗。請確認目前主要模型支援圖片輸入；若不支援，請在環境設定更換支援圖片的模型後再試。原始錯誤：${detail}`
+    : `模型呼叫失敗，已改用錯誤訊息回覆：${detail}`;
   return {
     content,
     reasoningContent: "",
@@ -11669,8 +11518,8 @@ function createConversationTurnDeps(options = {}) {
     resolveRuntimeUserName: (currentState, turnExtra = {}) =>
       resolveUserDisplayName(currentState.userProfile, turnExtra.discordUserName || ""),
     attachTriggeredLorebooksToUserMessage,
+    formatNextTurnLorebookNotice,
     formatTimeTrackingTransitionNotice: formatAppliedTimeTransitionNotice,
-    prepareUserImagesForModel: prepareUserMessageImagesForModel,
     handleGenerationError: handleConversationGenerationError,
     rollbackFailedTurn: rollbackFailedConversationTurn,
     clearInvalidConversationMessages,
@@ -12418,14 +12267,14 @@ function appendAiLogToState(entry, targetState = state) {
   normalizedEntry.usage.cost = calculateAiUsageCost(normalizedEntry.usage, normalizedEntry.model, normalizedEntry.createdAt);
   if (!normalizedEntry.usage.cost) {
     const usage = normalizedEntry.usage;
-    const pricing = getAiUsagePricingForModel(normalizedEntry.model, usage.promptTokens, usage.accountingProvider, usage.accountingEndpoint, normalizedEntry.createdAt);
+    const pricing = getAiUsagePricingForModel(normalizedEntry.model, usage.promptTokens, usage.accountingProvider, usage.accountingEndpoint, normalizedEntry.createdAt, false, usage.completionTokens);
     usage.costUnavailableReason = normalizedEntry.status === "skipped" ? "未發送 API 請求，沒有可計算的費用。"
       : usage.promptTokens === null || usage.completionTokens === null ? "上游未回傳完整 token 用量，無法可靠計價；不代表免費。"
         : !usage.accountingProvider ? "舊紀錄未保存供應商，不能依模型名稱套用別家價格。"
           : pricing && usage.promptCacheHitTokens > 0 && !Number.isFinite(pricing.inputCacheHitPerMillion)
-            ? "有快取命中用量，但缺少快取讀取單價，請補充環境設定。"
+            ? "官方或端點價格未提供快取讀取單價，無法可靠計價。"
             : pricing ? "上游輸入與快取 token 用量不一致，無法可靠計價。"
-              : "沒有適用的供應商／模型／端點單價，請在環境設定新增自訂單價。";
+              : "供應商、模型或端點沒有可用牌價，費用未知。";
   } else {
     normalizedEntry.usage.costUnavailableReason = "";
   }
@@ -12445,10 +12294,17 @@ function appendAiLog(entry) {
 function splitForDiscord(text, maxLength = 1800) {
   const output = [];
   let input = safeText(text);
+  const limit = Math.max(1, Math.floor(Number(maxLength) || 1800));
 
-  while (input.length > maxLength) {
-    output.push(input.slice(0, maxLength));
-    input = input.slice(maxLength);
+  while (input.length > limit) {
+    const prefix = input.slice(0, limit);
+    const preferredBoundary = prefix.match(/^([\s\S]*[\n。！？!?；;，,、：:）)】\]」』…\s])/u)?.[1].length || 0;
+    let splitAt = preferredBoundary >= Math.floor(limit * 0.6) ? preferredBoundary : limit;
+    if (/^[\uDC00-\uDFFF]$/u.test(input[splitAt] || "") && /[\uD800-\uDBFF]$/u.test(input.slice(0, splitAt))) {
+      splitAt -= 1;
+    }
+    output.push(input.slice(0, splitAt));
+    input = input.slice(splitAt);
   }
   if (input) {
     output.push(input);
@@ -12477,9 +12333,6 @@ async function replayConversationFromUserIndexLocked({
   }
 
   const replacedUserMessage = state.conversation[targetIndex];
-  const replayImageAnalysis = getChatImageInputMode() === "specialist"
-    ? getMessageImageAnalysis(replacedUserMessage)
-    : null;
   const replayImages = Object.prototype.hasOwnProperty.call(userExtra, "images")
     ? userExtra.images
     : getMessageChatImages(replacedUserMessage);
@@ -12503,7 +12356,6 @@ async function replayConversationFromUserIndexLocked({
       userExtra: {
         ...userExtra,
         ...(replayImages.length > 0 ? { images: replayImages } : {}),
-        ...(replayImageAnalysis ? { imageAnalysis: replayImageAnalysis } : {}),
         rewrittenUserMessageId: safeText(replacedUserMessage?.id)
       },
       assistantExtra: {
@@ -12628,9 +12480,6 @@ async function replayConversationFromDiscordMessageId({
     const replayImages = Array.isArray(images)
       ? images
       : getMessageChatImages(state.conversation[targetIndex]);
-    const replayImageAnalysis = getChatImageInputMode() === "specialist"
-      ? getMessageImageAnalysis(state.conversation[targetIndex])
-      : null;
     const removedDiscordReplyMessageIds = state.conversation
       .slice(targetIndex + 1)
       .flatMap((item) => item?.role === "assistant" ? getDiscordReplyMessageIds(item) : []);
@@ -12651,8 +12500,7 @@ async function replayConversationFromDiscordMessageId({
         userExtra: {
           discordMessageId: normalizedMessageId,
           replayFromDiscordEdit: true,
-          ...(replayImages.length > 0 ? { images: replayImages } : {}),
-          ...(replayImageAnalysis ? { imageAnalysis: replayImageAnalysis } : {})
+          ...(replayImages.length > 0 ? { images: replayImages } : {})
         },
         assistantExtra: {
           discordMessageId: normalizedMessageId,
@@ -12774,6 +12622,16 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === "/api/conversation-contexts" && method === "POST") {
+      const body = await readBody(req);
+      const result = await withStateLock(() => {
+        const created = createLocalConversationContext(state, body?.name);
+        return created.ok ? { ...created, state: statePayload(state, { aiLogDetails: false }) } : created;
+      });
+      sendJson(res, result.ok ? 201 : 400, result);
+      return;
+    }
+
     if (pathname === "/api/conversation-context" && method === "PUT") {
       const body = await readBody(req);
       const result = await withStateLock(() => switchSelectedConversationContext(state, body?.contextId));
@@ -12877,17 +12735,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (/^\/api\/chat(?:-image|-model)?-api\/(models|providers|model-endpoints)$/u.test(pathname) && method === "POST") {
+    if (/^\/api\/chat(?:-model)?-api\/(models|providers|model-endpoints)$/u.test(pathname) && method === "POST") {
       const body = await readBody(req);
       const envSource = body?.env && typeof body.env === "object"
         ? body.env
         : parseEnvContent(body?.content || "");
-      const config = pathname.startsWith("/api/chat-image-api/")
-        ? resolveChatImageApiConfig(envSource)
-        : pathname.startsWith("/api/chat-model-api/")
-          ? resolveModelApiConfig(envSource)
-          : resolveChatApiTestConfig(envSource);
-      config.imageOnly = pathname.startsWith("/api/chat-image-api/");
+      const config = pathname.startsWith("/api/chat-model-api/")
+        ? resolveModelApiConfig(envSource)
+        : resolveChatApiTestConfig(envSource);
       const fetchApi = (url, options) => fetchModelApi(url, options, envSource);
       try {
         if (pathname.endsWith("/providers")) {
@@ -12913,23 +12768,13 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 200, { ok: false, message: "連接失敗：請設定大模型 API 的 Key、Base URL 和模型。" });
         return;
       }
-      const testEnv = Object.fromEntries(["PROVIDER", "BASE_URL", "MODEL", "KEY", "OPENROUTER_PROVIDER", "REASONING_EFFORT"].map(
+      const testEnv = Object.fromEntries(["PROVIDER", "BASE_URL", "MODEL", "KEY", "OPENROUTER_PROVIDER", "REASONING_EFFORT", "REQUEST_TIMEOUT_MS", "RETRY_COUNT", "MAX_TOKENS", "MAX_TOKENS_PARAM", "TEMPERATURE"].map(
         (suffix) => [`CHAT_API_${suffix}`, envSource[`CHAT_MODEL_API_${suffix}`] || ""]
       ));
-      for (const key of ["API_PROXY_URL", "API_PROXY_USERNAME", "API_PROXY_PASSWORD", "CHAT_API_RETRY_COUNT", "CHAT_API_TEST_TIMEOUT_MS", "CHAT_API_REQUEST_TIMEOUT_MS"]) {
+      for (const key of ["API_PROXY_ENABLED", "API_PROXY_URL", "API_PROXY_USERNAME", "API_PROXY_PASSWORD", "CHAT_API_TEST_TIMEOUT_MS"]) {
         testEnv[key] = envSource[key] || "";
       }
       sendJson(res, 200, await testChatApiConnection(testEnv));
-      return;
-    }
-
-    if (pathname === "/api/chat-image-api/test" && method === "POST") {
-      const body = await readBody(req);
-      const envSource = body?.env && typeof body.env === "object"
-        ? body.env
-        : parseEnvContent(body?.content || "");
-      const result = await testChatImageApiConnection(envSource);
-      sendJson(res, 200, result);
       return;
     }
 
@@ -13114,6 +12959,55 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/word-replacements" && method === "GET") {
       sendJson(res, 200, { wordReplacements: normalizeWordReplacements(state.wordReplacements) });
+      return;
+    }
+
+    if (pathname === "/api/jailbreak-content" && method === "GET") {
+      sendJson(res, 200, {
+        jailbreakContent: normalizeJailbreakContent(state.jailbreakContent),
+        activeProvider: getChatApiProvider()
+      });
+      return;
+    }
+
+    if (pathname === "/api/jailbreak-content" && method === "PUT") {
+      const body = await readBody(req);
+      let jailbreakContent;
+      try {
+        jailbreakContent = validateJailbreakContent(body);
+      } catch (error) {
+        sendJson(res, 400, { error: error.message });
+        return;
+      }
+      await withStateLock(async () => {
+        state.jailbreakContent = jailbreakContent;
+        saveState(state);
+      });
+      sendJson(res, 200, { jailbreakContent, activeProvider: getChatApiProvider() });
+      return;
+    }
+
+    if (pathname === "/api/assistant-continuation" && method === "GET") {
+      sendJson(res, 200, {
+        assistantContinuation: normalizeAssistantContinuation(state.assistantContinuation)
+      });
+      return;
+    }
+
+    if (pathname === "/api/assistant-continuation" && method === "PUT") {
+      const body = await readBody(req);
+      let assistantContinuation;
+      try {
+        assistantContinuation = validateAssistantContinuation(body);
+      } catch (error) {
+        sendJson(res, 400, { error: error.message });
+        return;
+      }
+      await withStateLock(async () => {
+        state.assistantContinuation = assistantContinuation;
+        saveState(state);
+      });
+      sendJson(res, 200, { assistantContinuation });
       return;
     }
 
@@ -14237,17 +14131,15 @@ function rememberDiscordReplyMessageIds(assistantMessage = null, sentMessages = 
 }
 
 async function addDiscordFeedbackReactions(sentMessages = []) {
-  const uniqueMessages = Array.from(new Set(
-    (Array.isArray(sentMessages) ? sentMessages : [])
-      .filter(Boolean)
-  ));
-  for (const sentMessage of uniqueMessages) {
-    for (const emoji of Object.values(ASSISTANT_FEEDBACK_EMOJIS)) {
-      try {
-        await sentMessage.react(emoji);
-      } catch {
-        // Missing reaction permissions should not block the正文 itself.
-      }
+  const lastMessage = (Array.isArray(sentMessages) ? sentMessages : []).filter(Boolean).at(-1);
+  if (!lastMessage) {
+    return;
+  }
+  for (const emoji of Object.values(ASSISTANT_FEEDBACK_EMOJIS)) {
+    try {
+      await lastMessage.react(emoji);
+    } catch {
+      // Missing reaction permissions should not block the正文 itself.
     }
   }
 }

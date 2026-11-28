@@ -51,17 +51,40 @@ test("fresh startup and global settings import preserve author word rules and pr
     return response.json();
   };
   assert.deepEqual((await get("/api/word-replacements")).wordReplacements, defaults.wordReplacements);
+  assert.deepEqual((await get("/api/jailbreak-content")).jailbreakContent, defaults.jailbreakContent);
+  assert.deepEqual((await get("/api/assistant-continuation")).assistantContinuation, defaults.assistantContinuation);
   const exported = (await get("/api/defaults/export")).defaults;
   assert.deepEqual(exported.wordReplacements, defaults.wordReplacements);
+  assert.deepEqual(exported.jailbreakContent, defaults.jailbreakContent);
+  assert.deepEqual(exported.assistantContinuation, defaults.assistantContinuation);
   assert.deepEqual(exported.modularPromptConfigs, defaults.modularPromptConfigs);
-  const changed = { enabled: true, entries: [{ from: "測試原詞", to: "測試替換", enabled: true }] };
+  const changed = { enabled: true, prompt: "測試 Prompt", entries: [{ from: "測試原詞", to: "測試替換", enabled: true }] };
   await send("/api/word-replacements", "PUT", changed);
+  const providerJailbreak = {
+    providers: {
+      deepseek: { position: "tail", content: "測試 DeepSeek 破甲內容" },
+      gemini: { position: "head", content: "測試 Gemini 破甲內容" }
+    }
+  };
+  await send("/api/jailbreak-content", "PUT", providerJailbreak);
+  const changedContinuation = { enabled: true, content: "測試續寫開頭" };
+  await send("/api/assistant-continuation", "PUT", changedContinuation);
+  const preview = await send("/api/modular-prompts/single/preview", "POST", {
+    reasonerHistory: { mainRules: "主要規則正文", contextRules: "輸出規則正文" }
+  });
+  assert.ok(preview.reasonerHistorySystemPrompt.endsWith("測試 DeepSeek 破甲內容"));
+  assert.doesNotMatch(preview.reasonerHistorySystemPrompt, /測試 Gemini 破甲內容/u);
+  assert.doesNotMatch(preview.reasonerHistorySystemPrompt, /【主要規則】|【多角色卡列表】|^#1$|【輸出規則】|【處理要求】/mu);
   const legacy = { ...exported };
   delete legacy.wordReplacements;
+  delete legacy.assistantContinuation;
   await send("/api/defaults/import", "POST", { defaults: legacy });
   assert.deepEqual((await get("/api/word-replacements")).wordReplacements, changed);
+  assert.deepEqual((await get("/api/assistant-continuation")).assistantContinuation, changedContinuation);
   await send("/api/defaults/author", "POST", {});
   assert.deepEqual((await get("/api/word-replacements")).wordReplacements, defaults.wordReplacements);
+  assert.deepEqual((await get("/api/jailbreak-content")).jailbreakContent, defaults.jailbreakContent);
+  assert.deepEqual((await get("/api/assistant-continuation")).assistantContinuation, defaults.assistantContinuation);
   assert.deepEqual((await get("/api/defaults/export")).defaults.modularPromptConfigs, defaults.modularPromptConfigs);
 
   const calls = [];
@@ -87,8 +110,28 @@ test("fresh startup and global settings import preserve author word rules and pr
   const missingKey = await send("/api/chat-model-api/test", "POST", { env: { ...env, CHAT_MODEL_API_KEY: "" } });
   assert.equal(missingKey.ok, false);
   assert.equal(calls.length, 2);
-  await send("/api/env", "PUT", { content: "CHAT_MODEL_API_MODE=specialist\nCHAT_MODEL_API_PROVIDER=custom\nCHAT_MODEL_API_KEY=isolated-model-key\n" });
+  const retiredSettings = {
+    CHAT_IMAGE_INPUT_MODE: "specialist",
+    CHAT_IMAGE_API_PROVIDER: "custom",
+    CHAT_IMAGE_API_BASE_URL: "http://127.0.0.1",
+    CHAT_IMAGE_API_MODEL: "retired-model",
+    API_PRICING_OVERRIDES: "[]"
+  };
+  const envValues = {
+    ...retiredSettings, CHAT_IMAGE_ATTACHMENT_MAX_COUNT: "2",
+    CHAT_MODEL_API_MODE: "specialist", CHAT_MODEL_API_PROVIDER: "custom", CHAT_MODEL_API_KEY: "isolated-model-key"
+  };
+  await send("/api/env", "PUT", { content: Object.entries(envValues).map(([k, v]) => `${k}=${v}\n`).join("") });
   const exportAfterSettings = (await get("/api/defaults/export")).defaults;
   assert.equal(JSON.stringify(exportAfterSettings).includes("isolated-model-key"), false);
   assert.equal(exportAfterSettings.environment.values.CHAT_MODEL_API_KEY, undefined);
+  assert.equal(exportAfterSettings.environment.values.CHAT_IMAGE_ATTACHMENT_MAX_COUNT, "2");
+  for (const key of Object.keys(retiredSettings)) assert.equal(Object.hasOwn(exportAfterSettings.environment.values, key), false);
+
+  Object.assign(exportAfterSettings.environment.values, retiredSettings);
+  await send("/api/defaults/import", "POST", { defaults: exportAfterSettings });
+  const importedEnv = fs.readFileSync(path.join(directory, ".env"), "utf8");
+  assert.doesNotMatch(importedEnv, /^(?:CHAT_IMAGE_INPUT_MODE|CHAT_IMAGE_API_\w+|API_PRICING_OVERRIDES)=/mu);
+  assert.match(importedEnv, /^CHAT_IMAGE_ATTACHMENT_MAX_COUNT=2$/mu);
+  assert.match(importedEnv, /^CHAT_MODEL_API_KEY=isolated-model-key$/mu);
 });

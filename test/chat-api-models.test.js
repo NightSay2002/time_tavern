@@ -3,17 +3,21 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import { listChatApiModels, listOpenRouterProviders, listOpenRouterModelEndpoints, normalizeOpenRouterPricing, buildChatApiCompletionsUrl, isDeploymentChatCompletionsUrl, resolveChatApiModelForEndpoint, adaptChatApiRequestBody, buildChatApiRequestHeaders } from "../src/chat-api-endpoint.js";
-import { buildChatApiRequestBody, fetchChatApiWithRetry, normalizeChatApiRetryCount } from "../src/chat-api-request.js";
-import { getManualApiPricing } from "../src/public/api-price-overrides.js";
-import { createChatApiProviderDrafts, getChatApiProviderEnvEntries, getOfficialChatApiBaseUrl } from "../src/public/chat-api-provider-settings.js";
+import { buildChatApiRequestBody, fetchChatApiWithRetry, normalizeChatApiRetryCount, resolveChatApiMaxTokensParamName } from "../src/chat-api-request.js";
+import { KNOWN_CHAT_API_PROVIDER_OPTIONS, createChatApiProviderDrafts, getChatApiProviderEnvEntries, getOfficialChatApiBaseUrl } from "../src/public/chat-api-provider-settings.js";
 import { resolveChatApiKey } from "../src/chat-api-key-config.js";
 
 const config = { provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "test-only-key" };
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
+const routerChatPath = "/api/v1/chat/completions";
+const providerIds = KNOWN_CHAT_API_PROVIDER_OPTIONS.map(([provider]) => provider);
 
 test("model list uses GET with the selected key and only returns unique model metadata", async () => {
   const result = await listChatApiModels(config, async (url, options) => {
-    assert.equal(url, "https://openrouter.ai/api/v1/models");
+    const catalogUrl = new URL(url);
+    assert.equal(catalogUrl.origin + catalogUrl.pathname, "https://openrouter.ai/api/v1/models");
+    assert.equal(catalogUrl.searchParams.get("endpoints"), routerChatPath);
+    assert.equal(catalogUrl.searchParams.get("output_modalities"), "text");
     assert.equal(options.headers.Authorization, "Bearer test-only-key");
     assert.equal(options.body, undefined);
     assert.equal(options.redirect, "error");
@@ -23,7 +27,7 @@ test("model list uses GET with the selected key and only returns unique model me
 });
 
 test("model listing handles provider base paths, full completions URLs and query parameters", async () => {
-  for (const provider of ["deepseek", "openai", "gemini", "openrouter"]) {
+  for (const provider of ["deepseek", "openai"]) {
     const baseUrl = getOfficialChatApiBaseUrl(provider);
     await listChatApiModels({ ...config, provider, baseUrl }, async (url) => {
       assert.equal(url, `${baseUrl}/models`);
@@ -36,20 +40,122 @@ test("model listing handles provider base paths, full completions URLs and query
   });
 });
 
-test("Gemini model listing normalizes actual Google resource IDs and display names", async () => {
-  const result = await listChatApiModels({ ...config, provider: "gemini", baseUrl: getOfficialChatApiBaseUrl("gemini") }, async (url, options) => {
-    assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/openai/models");
+test("official provider model catalogs use their documented paths and response formats", async () => {
+  let qwenPage = 0;
+  const qwen = await listChatApiModels({ ...config, provider: "qwen", baseUrl: getOfficialChatApiBaseUrl("qwen") }, async (url, options) => {
+    const target = new URL(url);
+    assert.equal(target.origin + target.pathname, "https://dashscope-intl.aliyuncs.com/api/v1/models");
+    assert.equal(target.searchParams.get("page_size"), "100");
     assert.equal(options.headers.Authorization, "Bearer test-only-key");
-    return json({ object: "list", data: [
-      { id: "models/gemini-2.5-pro", display_name: "Gemini 2.5 Pro" },
-      { id: "models/gemini-2.5-flash", display_name: "Gemini 2.5 Flash" },
-      { id: "gemini-2.5-flash", display_name: "Gemini 2.5 Flash" }
+    if (qwenPage++ === 0) {
+      assert.equal(target.searchParams.get("page_no"), "1");
+      return json({ success: true, output: { total: 4, page_no: 1, page_size: 3, models: [
+        { model: "qwen-text", name: "Qwen Text", inference_metadata: { request_modality: ["Text"], response_modality: ["Text"] } },
+        { model: "decision-model", name: "Decision Model", inference_metadata: { request_modality: ["Text"], response_modality: ["Text"] } },
+        { model: "wan-image", name: "Wan Image", inference_metadata: { request_modality: ["Text"], response_modality: ["Image"] } }
+      ] } });
+    }
+    assert.equal(target.searchParams.get("page_no"), "2");
+    return json({ success: true, output: { total: 4, page_no: 2, page_size: 3, models: [
+      { model: "qwen-vision", name: "Qwen Vision", inference_metadata: { request_modality: ["Text", "Image"], response_modality: ["Text"] } }
+    ] } });
+  });
+  assert.deepEqual(qwen.map((item) => item.id), ["qwen-text", "qwen-vision"]);
+
+  let coherePage = 0;
+  const cohere = await listChatApiModels({ ...config, provider: "cohere", baseUrl: getOfficialChatApiBaseUrl("cohere") }, async (url) => {
+    const target = new URL(url);
+    assert.equal(target.origin + target.pathname, "https://api.cohere.ai/v1/models");
+    assert.equal(target.searchParams.get("endpoint"), "chat");
+    assert.equal(target.searchParams.get("page_size"), "1000");
+    if (coherePage++ === 0) {
+      assert.equal(target.searchParams.get("page_token"), null);
+      return json({ models: [
+        { name: "command-a", endpoints: ["chat"] },
+        { name: "embed-v4", endpoints: ["embed"] }
+      ], next_page_token: "second" });
+    }
+    assert.equal(target.searchParams.get("page_token"), "second");
+    return json({ models: [{ name: "command-r", endpoints: ["chat"] }] });
+  });
+  assert.deepEqual(cohere.map((item) => item.id), ["command-a", "command-r"]);
+
+  const mistral = await listChatApiModels({ ...config, provider: "mistral", baseUrl: getOfficialChatApiBaseUrl("mistral") }, async (url) => {
+    assert.equal(url, "https://api.mistral.ai/v1/models");
+    return json({ data: [
+      { id: "mistral-large", capabilities: { completion_chat: true, vision: false } },
+      { id: "pixtral", capabilities: { completion_chat: true, vision: true } },
+      { id: "mistral-embed", capabilities: { completion_chat: false } }
+    ] });
+  });
+  assert.deepEqual(mistral.map((item) => item.id), ["mistral-large", "pixtral"]);
+});
+
+test("Gemini model listing uses the native API, pagination and generateContent capability", async () => {
+  const result = await listChatApiModels({ ...config, provider: "gemini", baseUrl: getOfficialChatApiBaseUrl("gemini") }, async (url, options) => {
+    assert.equal(options.headers["x-goog-api-key"], "test-only-key");
+    assert.equal(options.headers.Authorization, undefined);
+    const model = (name, displayName) => ({ name, displayName, supportedGenerationMethods: ["generateContent"] });
+    if (url.endsWith("?pageToken=second")) return json({ models: [
+      model("models/gemini-2.5-flash", "Gemini 2.5 Flash"),
+      model("models/gemini-3.1-flash-image", "Nano Banana 2"),
+      model("models/gemini-3.8-flash-tts", "Gemini TTS"),
+      model("models/gemini-3.8-live", "Gemini Live"),
+      model("models/gemini-3.5-transcribe", "Gemini Transcribe"),
+      model("models/gemini-nano-banana-2.1", "Nano Banana 2.1"),
+      model("models/gemini-omni-1.2-flash", "Gemini Omni Flash"),
+      model("models/veo-3", "Veo")
+    ] });
+    assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/models");
+    return json({ nextPageToken: "second", models: [
+      model("models/gemini-2.5-pro", "Gemini 2.5 Pro"), { name: "models/embedding", supportedGenerationMethods: ["embedContent"] }
     ] });
   });
   assert.deepEqual(result, [
     { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
     { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro" }
   ]);
+});
+
+test("OpenAI model list retains chat and fine-tuned models but excludes other API surfaces", async () => {
+  const data = [
+    "gpt-5.4-mini", "gpt-6.1-sol", "gpt-4o", "o3", "ft:gpt-4o-mini-2024-07-18:team:story:id",
+    "gpt-4o-realtime-preview", "gpt-4o-mini-tts", "gpt-4o-mini-transcribe", "gpt-4o-audio-preview",
+    "gpt-5.4-pro", "o3-pro", "gpt-5.3-codex", "gpt-3.5-turbo-instruct",
+    "text-embedding-3-small", "omni-moderation-latest", "dall-e-3", "gpt-image-1", "sora-2", "whisper-1"
+  ].map(id => ({ id }));
+  const result = await listChatApiModels({ ...config, provider: "openai", baseUrl: getOfficialChatApiBaseUrl("openai") },
+    async () => json({ data }));
+  assert.deepEqual(new Set(result.map(model => model.id)), new Set(data.slice(0, 5).map(model => model.id)));
+});
+
+test("OpenRouter excludes models that return images or require a different route", async () => {
+  const item = (id, output, input, endpoints = [routerChatPath]) => ({
+    id, architecture: { input_modalities: input, output_modalities: output }, endpoints
+  });
+  const data = [
+    item("test/text", ["text"], ["text"]),
+    item("test/vision", ["text"], ["image", "text"]),
+    item("test/image-generator", ["text", "image"], ["image", "text"]),
+    item("test/embeddings", ["embeddings"], ["text"]),
+    item("test/audio", ["text"], ["audio"]),
+    item("test/rerank", ["text"], ["text"], ["/api/v1/rerank"])
+  ];
+  const fetchImpl = async () => json({ data });
+  assert.deepEqual((await listChatApiModels(config, fetchImpl)).map(model => model.id), ["test/text", "test/vision"]);
+  assert.deepEqual((await listChatApiModels({ ...config, imageOnly: true }, fetchImpl)).map(model => model.id), ["test/vision"]);
+});
+
+test("compatible catalogs hide obvious specialist models without assuming private names", async () => {
+  const result = await listChatApiModels({ ...config, provider: "custom" }, async () => json({ data: [
+    { id: "internal/private-story-v2" },
+    { id: "qwen3-vl-32b", input_modalities: ["text", "image"], output_modalities: ["text"] },
+    { id: "BAAI/bge-m3" },
+    { id: "deepseek-ocr-2" },
+    { id: "private-item", output_modalities: ["image"] },
+    { id: "flux.1-dev" }
+  ] }));
+  assert.deepEqual(result.map(model => model.id), ["internal/private-story-v2", "qwen3-vl-32b"]);
 });
 
 test("Gemini region failures explain proxy settings without exposing upstream response text", async () => {
@@ -66,29 +172,33 @@ test("Gemini region failures explain proxy settings without exposing upstream re
 test("both web model catalogs include unsaved proxy credentials and invalidate their snapshot when changed", () => {
   const source = fs.readFileSync(new URL("../src/public/app.js", import.meta.url), "utf8");
   const fields = {
+    envField_API_PROXY_ENABLED: "1",
     envField_API_PROXY_URL: "http://127.0.0.1:7890",
     envField_API_PROXY_USERNAME: "unsaved-user",
     envField_API_PROXY_PASSWORD: "unsaved-password",
     envField_CHAT_API_PROVIDER: "gemini",
     envField_CHAT_API_MODEL: "",
     chatApiPrimaryKeyInput: "gemini-test-key",
-    envField_CHAT_IMAGE_API_PROVIDER: "openrouter",
-    envField_CHAT_IMAGE_API_KEY: "image-test-key"
+    envField_CHAT_MODEL_API_PROVIDER: "openrouter",
+    envField_CHAT_MODEL_API_KEY: "model-test-key"
   };
-  const scope = vm.createContext({ document: { getElementById: id => Object.hasOwn(fields, id) ? { value: fields[id] } : null } });
+  const scope = vm.createContext({
+    getEnvControlValue: input => input?.value || "",
+    document: { getElementById: id => Object.hasOwn(fields, id) ? { value: fields[id] } : null }
+  });
   const start = source.indexOf("function getApiModelListDraft(");
   vm.runInContext(source.slice(start, source.indexOf("\n}", start) + 2), scope);
-  for (const provider of ["deepseek", "openai", "gemini", "zhipu", "openrouter", "custom"]) {
-    for (const prefix of ["CHAT_API", "CHAT_IMAGE_API"]) {
+  for (const provider of providerIds) {
+    for (const prefix of ["CHAT_API", "CHAT_MODEL_API"]) {
       fields[`envField_${prefix}_PROVIDER`] = provider;
       const before = scope.getApiModelListDraft(prefix);
       assert.equal(before[`${prefix}_PROVIDER`], provider);
       assert.equal(before.API_PROXY_URL, fields.envField_API_PROXY_URL);
       assert.equal(before.API_PROXY_USERNAME, fields.envField_API_PROXY_USERNAME);
       assert.equal(before.API_PROXY_PASSWORD, fields.envField_API_PROXY_PASSWORD);
-      assert.equal(before[`${prefix}_KEY`], prefix === "CHAT_API" ? "gemini-test-key" : "image-test-key");
+      assert.equal(before[`${prefix}_KEY`], prefix === "CHAT_API" ? "gemini-test-key" : "model-test-key");
       assert.equal(before[`${prefix}_MODEL`], "");
-      for (const key of ["API_PROXY_URL", "API_PROXY_USERNAME", "API_PROXY_PASSWORD"]) {
+      for (const key of ["API_PROXY_ENABLED", "API_PROXY_URL", "API_PROXY_USERNAME", "API_PROXY_PASSWORD"]) {
         const original = fields[`envField_${key}`];
         fields[`envField_${key}`] += "changed";
         assert.notEqual(JSON.stringify(scope.getApiModelListDraft(prefix)), JSON.stringify(before));
@@ -111,9 +221,51 @@ test("model listing follows bounded cursor pagination", async () => {
   await assert.rejects(listChatApiModels(config, async () => json({ data: [{ id: "a" }], has_more: true })), /分頁異常/u);
 });
 
+test("automatic model choices respect credentials and ignore a late response from another provider", async () => {
+  const web = fs.readFileSync(new URL("../src/public/app.js", import.meta.url), "utf8");
+  const values = { CHAT_API_PROVIDER: "gemini", CHAT_API_KEY: "", CHAT_API_MODEL: "my-manual-model" };
+  const button = { dataset: {}, isConnected: true };
+  const status = {};
+  const choices = { replaceChildren(...items) { this.items = items; } };
+  const waiting = [];
+  const calls = [];
+  const scope = vm.createContext({
+    document: {
+      querySelector: () => button,
+      getElementById: id => ({ CHAT_API_modelsStatus: status, CHAT_API_modelChoices: choices,
+        CHAT_API_models: { replaceChildren() {} }, envField_CHAT_API_MODEL: { value: values.CHAT_API_MODEL } })[id],
+      createElement: () => ({})
+    },
+    Option: function Option(label, value) { Object.assign(this, { label, value }); },
+    getApiModelListDraft: () => ({ ...values }),
+    clearApiModelList() {}, syncApiCatalogControls() {},
+    requestApiCatalog: (prefix, action, env) => {
+      calls.push(env.CHAT_API_PROVIDER);
+      return new Promise(resolve => waiting.push(resolve));
+    }
+  });
+  const start = web.indexOf("async function loadApiModelList(");
+  vm.runInContext(web.slice(start, web.indexOf("\n}", start) + 2), scope);
+  await scope.loadApiModelList("CHAT_API", true);
+  assert.deepEqual(calls, []);
+  values.CHAT_API_KEY = "test-key";
+  const previous = scope.loadApiModelList("CHAT_API", true);
+  values.CHAT_API_PROVIDER = "zhipu";
+  values.CHAT_API_KEY = "";
+  const current = scope.loadApiModelList("CHAT_API", true);
+  waiting[1]({ models: [{ id: "glm-5.3", name: "GLM-5.3" }] });
+  await current;
+  waiting[0]({ models: [{ id: "gemini-old", name: "Gemini" }] });
+  await previous;
+  assert.deepEqual(calls, ["gemini", "zhipu"]);
+  assert.deepEqual(choices.items.map(item => item.value), ["", "glm-5.3"]);
+  assert.match(status.textContent, /公開目錄.*設定未變更/u);
+  assert.equal(choices.value, "");
+  assert.equal(values.CHAT_API_MODEL, "my-manual-model");
+});
+
 test("model listing does not fetch with missing credentials or guess deployment model endpoints", async () => {
   const noFetch = async () => assert.fail("must not fetch");
-  await assert.rejects(listChatApiModels({ ...config, provider: "zhipu" }, noFetch), /未公開/u);
   await assert.rejects(listChatApiModels({ ...config, provider: "openai", apiKey: "" }, noFetch), /API Key/u);
   await assert.rejects(listChatApiModels({ ...config, baseUrl: "https://example.test/deployments/a/chat/completions" }, noFetch), /deployment/u);
   await assert.rejects(listChatApiModels({ ...config, baseUrl: "file:///tmp/x" }, noFetch), /有效/u);
@@ -137,6 +289,7 @@ test("model list errors never echo upstream secrets or silently invent a list", 
 test("model list aborts a slow upstream after 15 seconds", async () => {
   const listWithFastTimer = vm.runInNewContext(`(${listChatApiModels.toString()})`, {
     text: (value) => typeof value === "string" ? value.trim() : "",
+    OPENROUTER_CHAT_ENDPOINT: routerChatPath,
     buildChatApiCompletionsUrl, isDeploymentChatCompletionsUrl, URL, AbortController,
     setTimeout(callback, milliseconds) {
       assert.equal(milliseconds, 15000);
@@ -163,6 +316,21 @@ test("OpenRouter primary key and model survive switching without retaining old g
   assert.equal(resolveChatApiKey(env, "openrouter"), "router-1");
   assert.equal(resolveChatApiKey({ DEEPSEEK_API_KEY: "other" }, "openrouter"), "");
   assert.equal(resolveChatApiKey(env, "deepseek"), "deepseek-1");
+});
+
+test("new official providers never borrow another provider's key", () => {
+  const env = {
+    CHAT_API_PROVIDER: "qwen",
+    CHAT_API_KEY: "active-qwen",
+    KIMI_API_KEY: "kimi-key",
+    META_API_KEY: "meta-key",
+    TOKENHUB_API_KEY: "tokenhub-key"
+  };
+  assert.equal(resolveChatApiKey(env, "qwen"), "active-qwen");
+  assert.equal(resolveChatApiKey(env, "kimi"), "kimi-key");
+  assert.equal(resolveChatApiKey(env, "meta"), "meta-key");
+  assert.equal(resolveChatApiKey(env, "tokenhub"), "tokenhub-key");
+  assert.equal(resolveChatApiKey(env, "xai"), "");
 });
 
 test("OpenRouter provider catalog and provider-filtered vision models use separate official APIs", async () => {
@@ -212,13 +380,13 @@ test("OpenRouter routing is strict only when selected and never leaks to direct 
   assert.throws(() => buildChatApiRequestBody({ provider: "openrouter", openrouterProvider: "bad value", messages: [] }), /無效/u);
   const source = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
   const calls = [...source.matchAll(/buildChatApiRequestBody\(\{([\s\S]*?)\}\),/gu)];
-  assert.equal(calls.length, 4);
-  assert.ok(calls.every((call) => call[1].includes("openrouterProvider:")), "test, image, nonstream and stream all receive routing");
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every((call) => call[1].includes("openrouterProvider:")), "test, nonstream and stream all receive routing");
 });
 
 test("OpenRouter usage keeps actual USD charges including free usage without direct-provider estimation", async () => {
   const source = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
-  const scope = vm.createContext({ safeText: (value) => String(value ?? "").trim(), TextDecoder, openRouterEndpointPricing: new Map(), CHAT_API_COST_PRICING: [], getManualApiPricing, process: { env: {} } });
+  const scope = vm.createContext({ safeText: (value) => String(value ?? "").trim(), TextDecoder, openRouterEndpointPricing: new Map(), CHAT_API_COST_PRICING: [] });
   for (const name of ["nonNegativeUsageNumber", "normalizeAiUsageCost", "normalizeAiUsage", "getAiUsagePricingForModel", "calculateAiUsageCost", "extractChatApiMessageText", "hasUsageTokens", "readChatApiStreamBody"]) {
     const start = source.indexOf(`${name === "readChatApiStreamBody" ? "async " : ""}function ${name}(`);
     vm.runInContext(source.slice(start, source.indexOf("\n}", start) + 2), scope);
@@ -236,7 +404,7 @@ test("OpenRouter usage keeps actual USD charges including free usage without dir
   assert.equal(streamed.usage.cost.amount, 0.001);
 });
 
-test("all four real request paths send independently selected inference routes", async () => {
+test("all three real request paths send the selected inference route", async () => {
   const { normalizeWordReplacements, prepareWordReplacementMessages, restoreReplacedWords, createWordRestorer } = await import("../src/word-replacements.js");
   const source = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
   const sent = [];
@@ -244,40 +412,37 @@ test("all four real request paths send independently selected inference routes",
   const scope = vm.createContext({
     normalizeWordReplacements, prepareWordReplacementMessages, restoreReplacedWords, createWordRestorer,
     useSpecialistModelApi: () => false,
-    process: { env: {} }, state: {}, DEFAULT_CHAT_IMAGE_API_MAX_TOKENS: 1024,
+    process: { env: {} }, state: {},
     buildChatApiRequestBody, adaptChatApiRequestBody, buildChatApiRequestHeaders, isDeploymentChatCompletionsUrl, clearTimeout,
     normalizeChatApiRetryCount,
     fetchGeminiNative: (url, options, fetchImpl) => fetchImpl(url, options),
     fetchChatApiWithRetry: (url, options, config) => fetchChatApiWithRetry(url, options, { ...config, fetchImpl: scope.fetch }),
     resolveChatApiTestConfig: () => mainConfig,
-    resolveChatImageApiConfig: () => ({ ...mainConfig, openrouterProvider: "azure/us" }),
     getChatApiProvider: () => mainConfig.provider,
     envFirstText: () => mainConfig.openrouterProvider,
-    validateChatImageApiConfig() {},
-    buildChatImageUnderstandingMessages: () => [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,dGVzdA==" } }] }],
     getChatApiKey: () => "mock-key", getChatApiModel: () => "author/model",
     getChatApiCompletionsUrl: () => mainConfig.completionsUrl,
     getChatApiTemperature: () => 0.5, resolveChatApiMaxTokens: () => 1024,
+    getChatApiMaxTokensParamName: () => "max_tokens",
     getChatApiReasoningEffort: () => "", getUiLanguage: () => "zh-TW",
     localizeChatApiMessages: (messages) => messages,
     sanitizeChatApiMessagesForLog: (messages) => [...messages],
-    appendAiLogToState() {}, appendAiLog() {}, nowIso: () => "2026-09-08T00:00:00Z",
+    appendAiLogToState() {}, appendAiLog() {}, refreshRequestPricing() {}, nowIso: () => "2026-09-08T00:00:00Z",
     createTimeoutController: () => ({ controller: new AbortController(), cleanup() {} }),
     isGenerationStoppedError: () => false, formatFetchErrorMessage: () => "mock transport stopped",
     safeText: (value) => String(value ?? "").trim(),
     fetch: async (url, options) => { sent.push({ url, body: JSON.parse(options.body) }); throw new Error("mock transport stopped"); }
   });
   scope.fetchModelApi = scope.fetch;
-  for (const name of ["testChatApiConnection", "requestChatImageUnderstanding", "callChatApiCompletionRaw", "callChatApiCompletionStreamRaw"]) {
+  for (const name of ["testChatApiConnection", "callChatApiCompletionRaw", "callChatApiCompletionStreamRaw"]) {
     const start = source.indexOf(`async function ${name}(`);
     vm.runInContext(source.slice(start, source.indexOf("\n}\n", start) + 2), scope);
   }
   assert.equal((await scope.testChatApiConnection()).ok, false);
-  await assert.rejects(scope.requestChatImageUnderstanding(), /mock transport stopped/u);
   await assert.rejects(scope.callChatApiCompletionRaw({ messages: [] }), /mock transport stopped/u);
   await assert.rejects(scope.callChatApiCompletionStreamRaw({ messages: [] }), /mock transport stopped/u);
-  assert.equal(sent.length, 4);
-  for (const [index, slug] of ["deepinfra/fp8", "azure/us", "deepinfra/fp8", "deepinfra/fp8"].entries()) {
+  assert.equal(sent.length, 3);
+  for (const [index, slug] of ["deepinfra/fp8", "deepinfra/fp8", "deepinfra/fp8"].entries()) {
     assert.deepEqual(sent[index].body.provider, { only: [slug], order: [slug], allow_fallbacks: false });
   }
   mainConfig.provider = "deepseek";
@@ -307,27 +472,26 @@ test("all four real request paths send independently selected inference routes",
   scope.getChatApiReasoningEffort = () => mainConfig.reasoningEffort;
   const googleRequestsBefore = sent.length;
   await scope.testChatApiConnection();
-  await assert.rejects(scope.requestChatImageUnderstanding(), /mock transport stopped/u);
   await assert.rejects(scope.callChatApiCompletionRaw({ messages: [] }), /mock transport stopped/u);
   await assert.rejects(scope.callChatApiCompletionStreamRaw({ messages: [] }), /mock transport stopped/u);
-  assert.equal(sent.length, googleRequestsBefore + 4);
+  assert.equal(sent.length, googleRequestsBefore + 3);
   assert.ok(sent.slice(googleRequestsBefore).every(request => request.body.reasoning_effort === "medium" && request.body.model === "gemini-4-argon"));
 });
 
-test("all OpenRouter key groups are excluded from global and author defaults", () => {
+test("all provider credentials are excluded from global and author defaults", () => {
   const source = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
   const scope = vm.createContext({ safeText: (value) => String(value ?? "").trim() });
   const constants = source.indexOf("const DEFAULT_ENV_SECRET_KEY_PATTERN");
   vm.runInContext(source.slice(constants, source.indexOf("\n]);", constants) + 4), scope);
   const start = source.indexOf("function isDefaultEnvSecretKey(");
   vm.runInContext(source.slice(start, source.indexOf("\n}", start) + 2), scope);
-  for (const key of ["OPENROUTER_API_KEY", "OPENROUTER_API_KEY2", "OPENROUTER_API_KEY_GROUP2", "OPENROUTER_API_KEY_GROUP2_2", "OPENROUTER_API_KEY_GROUP10", "CHAT_API_KEY_GROUP10_12", "deepseek_key12", "CHAT_IMAGE_API_KEY", "API_PROXY_URL", "API_PROXY_USERNAME", "API_PROXY_PASSWORD"]) {
+  for (const key of ["OPENROUTER_API_KEY", "OPENROUTER_API_KEY2", "OPENROUTER_API_KEY_GROUP2", "OPENROUTER_API_KEY_GROUP2_2", "OPENROUTER_API_KEY_GROUP10", "CHAT_API_KEY_GROUP10_12", "deepseek_key12", "QWEN_API_KEY", "META_API_KEY", "TOKENHUB_API_KEY", "CHAT_IMAGE_API_KEY", "CHAT_MODEL_API_DEEPSEEK_KEY", "CHAT_IMAGE_API_OPENAI_KEY", "API_PROXY_ENABLED", "API_PROXY_URL", "API_PROXY_USERNAME", "API_PROXY_PASSWORD"]) {
     assert.equal(scope.isDefaultEnvSecretKey(key), true, key);
   }
   assert.equal(scope.isDefaultEnvSecretKey("OPENROUTER_MODEL"), false);
 });
 
-test("runtime, connection tests and image config enforce official URLs but preserve custom URLs", () => {
+test("runtime and connection tests enforce official URLs but preserve custom URLs", () => {
   const source = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
   const env = {};
   const scope = vm.createContext({
@@ -337,14 +501,14 @@ test("runtime, connection tests and image config enforce official URLs but prese
     normalizeChatApiRetryCount,
     safeText: (value) => String(value ?? "").trim(), buildChatApiCompletionsUrl, resolveChatApiModelForEndpoint,
     resolveChatApiKey, resolveChatApiReasoningEffort: () => "", getChatApiRequestTimeoutMs: () => 30000,
-    getChatApiReasoningEffort: () => "", normalizeChatApiMaxTokensParamName: () => "max_tokens"
+    getChatApiReasoningEffort: () => "", resolveChatApiMaxTokensParamName
   });
-  for (const name of ["envFirstText", "envObjectFirstText", "envObjectFirstNumber", "normalizeChatApiProvider", "getChatApiProvider", "getDefaultChatApiBaseUrl", "getChatApiBaseUrl", "getChatApiCompletionsUrlFromBaseUrl", "getChatApiCompletionsUrl", "getChatApiProviderBaseUrlAliases", "getChatApiProviderModelAliases", "getPrimaryChatApiKey", "getChatApiModel", "resolveChatImageApiConfig", "resolveChatApiTestConfig"]) {
+  for (const name of ["envFirstText", "envObjectFirstText", "envObjectFirstNumber", "normalizeChatApiProvider", "getChatApiProvider", "getDefaultChatApiBaseUrl", "getChatApiBaseUrl", "getChatApiCompletionsUrlFromBaseUrl", "getChatApiCompletionsUrl", "getChatApiProviderBaseUrlAliases", "getChatApiProviderModelAliases", "getPrimaryChatApiKey", "getChatApiModel", "resolveChatApiTestConfig"]) {
     const start = source.indexOf(`function ${name}(`);
     assert.ok(start >= 0, name);
     vm.runInContext(source.slice(start, source.indexOf("\n}", start) + 2), scope);
   }
-  for (const provider of ["deepseek", "openai", "gemini", "zhipu", "openrouter", "custom"]) {
+  for (const provider of providerIds) {
     const base = "https://proxy.example.test/v1";
     Object.assign(env, { CHAT_API_PROVIDER: provider, CHAT_API_BASE_URL: base });
     const expected = provider === "custom" ? base : getOfficialChatApiBaseUrl(provider);
@@ -352,21 +516,17 @@ test("runtime, connection tests and image config enforce official URLs but prese
     assert.equal(scope.resolveChatApiTestConfig(env).baseUrl, expected);
     assert.equal(scope.resolveChatApiTestConfig(env).model, provider === "deepseek" ? "default" : "");
     assert.equal(scope.getChatApiModel(), provider === "deepseek" ? "author-deepseek-model" : "");
-    assert.equal(scope.resolveChatImageApiConfig({ CHAT_IMAGE_API_PROVIDER: provider, CHAT_IMAGE_API_BASE_URL: base }).baseUrl, expected);
     const modelKey = scope.getChatApiProviderModelAliases(provider)[0];
     const selectedModel = `${provider}-test-model`;
     env[modelKey] = selectedModel;
     assert.equal(scope.getChatApiModel(), selectedModel);
     assert.equal(scope.resolveChatApiTestConfig(env).model, selectedModel);
-    assert.equal(scope.resolveChatImageApiConfig({ CHAT_IMAGE_API_PROVIDER: provider, CHAT_IMAGE_API_MODEL: selectedModel }).model, selectedModel);
     delete env[modelKey];
   }
-  assert.equal(scope.resolveChatApiTestConfig({ CHAT_API_PROVIDER: "openrouter", CHAT_API_OPENROUTER_PROVIDER: "deepinfra/fp8", CHAT_IMAGE_API_OPENROUTER_PROVIDER: "azure/us" }).openrouterProvider, "deepinfra/fp8");
-  assert.equal(scope.resolveChatImageApiConfig({ CHAT_IMAGE_API_PROVIDER: "openrouter", CHAT_API_OPENROUTER_PROVIDER: "deepinfra/fp8", CHAT_IMAGE_API_OPENROUTER_PROVIDER: "azure/us" }).openrouterProvider, "azure/us");
+  assert.equal(scope.resolveChatApiTestConfig({ CHAT_API_PROVIDER: "openrouter", CHAT_API_OPENROUTER_PROVIDER: "deepinfra/fp8" }).openrouterProvider, "deepinfra/fp8");
   Object.assign(env, { CHAT_API_PROVIDER: "gemini", CHAT_API_MODEL: "models/gemini-2.5-flash" });
   assert.equal(scope.getChatApiModel(), "gemini-2.5-flash");
   assert.equal(scope.resolveChatApiTestConfig(env).model, "gemini-2.5-flash");
-  assert.equal(scope.resolveChatImageApiConfig({ CHAT_IMAGE_API_PROVIDER: "gemini", CHAT_IMAGE_API_MODEL: "models/gemini-2.5-pro" }).model, "gemini-2.5-pro");
   Object.assign(env, { CHAT_API_PROVIDER: "deepseek", CHAT_API_MODEL: "" });
   assert.equal(scope.getChatApiModel(), "legacy-deepseek-model");
 });

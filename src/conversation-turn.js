@@ -53,7 +53,6 @@ function buildAssistantExtra({
   autoTimeWarning,
   timeTransitionNotice,
   lorebookTriggerNotice,
-  lorebookKeepReminder,
   generationWarning,
   stateAfterTurnSnapshot
 }) {
@@ -65,7 +64,6 @@ function buildAssistantExtra({
     autoTimeWarning: safeText(autoTimeWarning),
     timeTransitionNotice: safeText(timeTransitionNotice),
     lorebookTriggerNotice: safeText(lorebookTriggerNotice),
-    lorebookKeepReminder: safeText(lorebookKeepReminder),
     ...(generationWarning ? { generationWarning: safeText(generationWarning) } : {}),
     stateAfterTurnSnapshot
   };
@@ -151,18 +149,9 @@ export async function runConversationTurnWorkflow(deps = {}, input = {}) {
   const runtimeUserName = requireDependency(deps, "resolveRuntimeUserName")(currentState, turnExtra, input);
   deps.attachTriggeredLorebooksToUserMessage?.(userMessage, currentState, runtimeUserName);
   let lorebookTriggerNotice = safeText(userMessage.lorebookTriggerNotice || userMessage.extra?.lorebookTriggerNotice);
-  let lorebookKeepReminder = safeText(userMessage.lorebookKeepReminder || userMessage.extra?.lorebookKeepReminder);
 
   let generation;
   try {
-    await deps.prepareUserImagesForModel?.({
-      state: currentState,
-      runtimeUserName,
-      userMessage,
-      storedUserContent,
-      input,
-      turnExtra
-    });
     generation = await requireDependency(deps, "generateAssistant")({
       state: currentState,
       runtimeUserName,
@@ -193,10 +182,8 @@ export async function runConversationTurnWorkflow(deps = {}, input = {}) {
   if (excludeAssistantFromModel) {
     timeTransitionNotice = "";
     lorebookTriggerNotice = "";
-    lorebookKeepReminder = "";
     delete userMessage.timeTransitionNotice;
     delete userMessage.lorebookTriggerNotice;
-    delete userMessage.lorebookKeepReminder;
     deps.rollbackFailedTurn?.(currentState, {
       userMessage,
       stateBeforeTurnSnapshot,
@@ -271,18 +258,20 @@ export async function runConversationTurnWorkflow(deps = {}, input = {}) {
       autoTimeWarning: timeTrackingUpdate.autoTimeWarning,
       timeTransitionNotice,
       lorebookTriggerNotice,
-      lorebookKeepReminder,
       generationWarning,
       stateAfterTurnSnapshot
     })
   });
 
   requireDependency(deps, "appendConversationMessage")(assistantMessage);
-  if (!modelProcessingResult.skipReasoner && !excludeAssistantFromModel) {
+  const producedAssistantDialogue = !modelProcessingResult.skipReasoner && !excludeAssistantFromModel;
+  if (producedAssistantDialogue) {
     const afterProcessingResult = await deps.updateCompressionAfterAssistantMessage?.(currentState, runtimeUserName, assistantMessage, turnExtra);
     if (afterProcessingResult?.didProcess) {
       modelProcessingResult = afterProcessingResult;
     }
+    const notice = safeText(deps.formatNextTurnLorebookNotice?.(currentState, assistantText, runtimeUserName));
+    if (notice) assistantMessage.lorebookNextTurnNotice = notice;
   }
   requireDependency(deps, "saveState")(currentState);
 

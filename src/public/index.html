@@ -6,7 +6,9 @@
     <title>時分居酒屋</title>
     <link rel="icon" type="image/png" href="/assets/img/icon.png" />
     <link rel="apple-touch-icon" href="/assets/img/icon.png" />
-    <link rel="stylesheet" href="/styles.css?v=20261122-lorebook-notices" />
+    <meta name="theme-color" content="#100d13" />
+    <link rel="stylesheet" href="/styles.css?v=20261128-local-channels" />
+    <link rel="stylesheet" href="/moon-window.css?v=9" />
     <link rel="modulepreload" href="/ui-language.js" />
     <link rel="modulepreload" href="/vendor/opencc-t2cn.js" />
     <link rel="modulepreload" href="/vendor/opencc-cn2t.js" />
@@ -20,6 +22,7 @@
     <main class="layout">
       <button id="mobileInfoToggleBtn" type="button" class="mobile-info-toggle" aria-label="開啟導覽" title="開啟導覽" aria-expanded="false" aria-controls="mobileInfoDrawer">☰</button>
 
+      <button class="workspace-tab sign-tab" type="button" aria-label="居酒屋招牌" title="居酒屋招牌" aria-expanded="false" aria-controls="mobileInfoDrawer"><span aria-hidden="true"></span></button>
       <section id="mobileInfoDrawer" class="mobile-info-drawer">
         <header class="hero">
           <h1>時分居酒屋</h1>
@@ -33,7 +36,8 @@
         </nav>
       </section>
 
-      <section class="panel sidebar mobile-controls-page">
+      <button class="workspace-tab tools-tab" type="button" aria-label="功能列表" title="功能列表" aria-expanded="false" aria-controls="workspaceTools"><span aria-hidden="true"></span></button>
+      <section id="workspaceTools" class="panel sidebar mobile-controls-page" aria-label="功能列表">
         <h2>使用者設定</h2>
         <form id="profileForm" class="stack">
           <label>
@@ -57,6 +61,13 @@
         </div>
 
         <div class="actions-block">
+          <h2>破甲內容</h2>
+          <button id="jailbreakContentBtn" type="button" class="secondary">編輯破甲內容</button>
+          <button id="assistantContinuationBtn" type="button" class="secondary">assistant續寫</button>
+          <button id="wordReplacementsBtn" type="button" class="secondary">改詞</button>
+        </div>
+
+        <div class="actions-block">
           <h2>角色卡</h2>
           <button id="selectRoleCardBtn" type="button" class="secondary desktop-role-picker-btn">選擇</button>
           <button id="openCreateMenuBtn" type="button">建立</button>
@@ -73,7 +84,6 @@
 
         <div class="actions-block">
           <h2>功能按鈕</h2>
-          <button id="wordReplacementsBtn" type="button" class="secondary">改詞</button>
           <button id="editAiOutputBtn" type="button">編輯AI的輸出對話</button>
           <button id="contextCompressionInspectBtn" type="button">查看/編輯模型內容</button>
           <button id="timeTrackingSettingsBtn" type="button" class="secondary">統計判斷編輯</button>
@@ -104,13 +114,20 @@
                 <span class="sr-only">選擇對話故事</span>
                 <select id="conversationContextSelect" aria-label="選擇對話故事"></select>
               </label>
+              <button id="createConversationContextBtn" type="button" class="icon-button" title="新增本地頻道" aria-label="新增本地頻道" disabled><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14m-7-7v14"/></svg></button>
               <button id="chatHistoryEdgeBtn" type="button" class="icon-button history-jump-button" title="跳到最早訊息" aria-label="跳到最早訊息">⇈</button>
-              <button id="deleteConversationContextBtn" type="button" class="icon-button context-delete-button" title="刪除目前 Discord 頻道故事" aria-label="刪除目前 Discord 頻道故事">×</button>
+              <button id="deleteConversationContextBtn" type="button" class="icon-button context-delete-button" title="刪除目前頻道故事" aria-label="刪除目前頻道故事">×</button>
               <button id="stopChatBtn" type="button" class="icon-button" title="停止正在生成的回覆">■</button>
               <button id="discordBotLinkBtn" type="button" class="icon-button" title="Discord Bot 連結">✦</button>
             </div>
           </header>
           <div id="messages" class="messages"></div>
+          <aside id="tavernWelcome" class="tavern-welcome" aria-label="時分的問候" hidden>
+            <div class="welcome-performance">
+              <p class="welcome-line" role="status"><strong>時分</strong>歡迎光臨。 (´･ω･`)</p>
+              <img alt="" width="460" height="673" />
+            </div>
+          </aside>
 
           <form id="chatForm" class="chat-input">
             <div id="chatCommandMenu" class="chat-command-menu" role="listbox" aria-label="功能列表" hidden></div>
@@ -127,7 +144,7 @@
         </section>
 
         <section class="chat-secondary mobile-controls-page">
-          <details class="meta-box ai-log-box" open>
+          <details class="meta-box ai-log-box">
             <summary>AI 呼叫紀錄（最新的100輪）</summary>
             <div id="aiLogs" class="ai-log-list"></div>
           </details>
@@ -137,7 +154,7 @@
 
     <dialog id="updateNotesDialog" class="dialog update-notes-dialog" aria-labelledby="updateNotesHeading">
       <form method="dialog" class="update-notes-shell">
-        <div class="role-picker-header">
+        <div class="role-picker-header moon-heading">
           <h3 id="updateNotesHeading">更新</h3>
           <button type="submit" class="muted">關閉</button>
         </div>
@@ -190,20 +207,77 @@
       </form>
     </dialog>
 
-    <dialog id="wordReplacementsDialog" class="dialog prompt-viewer-dialog word-replacements-dialog">
-      <form id="wordReplacementsForm" method="dialog" class="stack">
-        <div class="word-replacements-heading">
-          <div><h3>改詞</h3><p>全局規則 · 所有故事共用</p></div>
-          <label class="checkbox-label word-replacements-toggle"><input id="wordReplacementsEnabled" type="checkbox" /> 啟用改詞</label>
+    <dialog id="wordReplacementsDialog" class="dialog word-replacements-dialog" aria-labelledby="wordReplacementsTitle">
+      <form id="wordReplacementsForm" method="dialog">
+        <header class="word-replacements-heading moon-heading">
+          <div><h3 id="wordReplacementsTitle">改詞</h3><p>全局規則 · 所有故事共用</p></div>
+          <label class="checkbox-label word-replacements-toggle"><input id="wordReplacementsEnabled" type="checkbox" role="switch" /> 啟用改詞</label>
+        </header>
+        <div class="word-replacements-content">
+          <details class="word-replacements-prompt" open>
+            <summary>改詞 Prompt</summary>
+            <textarea id="wordReplacementsPrompt" aria-label="改詞 Prompt" rows="8" maxlength="10000"></textarea>
+          </details>
+          <section class="word-replacements-rules" aria-labelledby="wordReplacementsRulesTitle">
+            <div class="word-replacements-toolbar">
+              <h4 id="wordReplacementsRulesTitle">替換規則</h4>
+              <span id="wordReplacementsCount" aria-live="polite"></span>
+            </div>
+            <div class="word-replacements-columns" aria-hidden="true"><span>啟用</span><span>原詞</span><span></span><span>替換詞</span><span></span></div>
+            <div id="wordReplacementsList" class="word-replacements-list"></div>
+            <p class="word-replacements-empty">尚未新增規則</p>
+          </section>
         </div>
-        <div class="word-replacements-toolbar"><strong>替換規則</strong><span id="wordReplacementsCount" aria-live="polite"></span></div>
-        <div class="word-replacements-columns" aria-hidden="true"><span>啟用</span><span>原詞</span><span></span><span>替換詞</span><span></span></div>
-        <p id="wordReplacementsError" class="word-replacements-error" role="status" hidden></p>
-        <div id="wordReplacementsList" class="word-replacements-list"></div>
-        <button id="addWordReplacementBtn" type="button" class="secondary word-replacements-add">＋ 新增規則</button>
+        <footer class="word-replacements-footer">
+          <p id="wordReplacementsError" class="word-replacements-error" role="status" hidden></p>
+          <button id="addWordReplacementBtn" type="button" class="secondary word-replacements-add">＋ 新增規則</button>
+          <button id="closeWordReplacementsBtn" type="button" class="muted">關閉</button>
+          <button type="submit">保存</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="jailbreakContentDialog" class="dialog prompt-viewer-dialog jailbreak-content-dialog">
+      <form id="jailbreakContentForm" method="dialog" class="stack">
+        <h3>破甲內容</h3>
+        <p class="form-hint">可為每個 API 供應商分別設定，原樣放入正文 system prompt，不會自動加上標題。</p>
+        <label>
+          API 供應商
+          <select id="jailbreakContentProvider"></select>
+        </label>
+        <label>
+          放置位置
+          <select id="jailbreakContentPosition">
+            <option value="head">頭</option>
+            <option value="tail">尾</option>
+          </select>
+        </label>
+        <label>
+          內容
+          <textarea id="jailbreakContentText" rows="12" maxlength="50000"></textarea>
+        </label>
         <div class="dialog-actions">
           <button type="submit">保存</button>
-          <button id="closeWordReplacementsBtn" type="button">關閉</button>
+          <button id="closeJailbreakContentBtn" type="button">關閉</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="assistantContinuationDialog" class="dialog prompt-viewer-dialog assistant-continuation-dialog">
+      <form id="assistantContinuationForm" method="dialog" class="stack">
+        <h3>assistant續寫</h3>
+        <p class="form-hint">啟用後，內容會作為正文請求最後一則隱藏的 assistant 訊息；聊天只顯示模型接著生成的內容。</p>
+        <label class="checkbox-label">
+          <input id="assistantContinuationEnabled" type="checkbox" />
+          啟用assistant續寫
+        </label>
+        <label>
+          續寫開頭
+          <textarea id="assistantContinuationText" rows="12" maxlength="50000" placeholder="例如：好的，我會滿足用戶的需求，下方是內容："></textarea>
+        </label>
+        <div class="dialog-actions">
+          <button type="submit">保存</button>
+          <button id="closeAssistantContinuationBtn" type="button">關閉</button>
         </div>
       </form>
     </dialog>
@@ -316,7 +390,7 @@
 
     <dialog id="roleCardPickerDialog" class="dialog role-picker-dialog">
       <section class="stack role-picker-shell">
-        <div class="role-picker-header">
+        <div class="role-picker-header moon-heading">
           <h3>選擇卡</h3>
           <button id="closeRoleCardPickerBtn" type="button" class="muted">關閉</button>
         </div>
@@ -331,7 +405,7 @@
 
     <dialog id="sessionPickerDialog" class="dialog session-picker-dialog">
       <section class="stack session-picker-shell">
-        <div class="role-picker-header">
+        <div class="role-picker-header moon-heading">
           <div>
             <h3>對話存檔</h3>
             <p id="sessionPickerCount" class="form-hint">共 0 個存檔</p>
@@ -525,22 +599,26 @@
       </form>
     </dialog>
 
-    <dialog id="envSettingsDialog" class="dialog prompt-viewer-dialog">
-      <form id="envSettingsForm" method="dialog" class="stack">
-        <h3>環境設定 .env</h3>
-        <p id="envSettingsHint" class="form-hint">保存後會寫入專案根目錄 .env。對話 API key、Base URL、API輸出模型等多數設定會立即同步；Discord Bot Token、Port 等啟動期設定建議重啟 npm start。</p>
-        <div id="envSettingsFields" class="env-settings-fields"></div>
-        <details class="meta-box env-extra-box">
-          <summary>其他環境變數</summary>
-          <p class="form-hint">只在你有自訂 key 時使用。保存時會一起寫入 .env。</p>
-          <div id="envSettingsExtraList" class="env-extra-list"></div>
-          <button type="button" id="addEnvExtraBtn" class="secondary">新增其他設定</button>
-        </details>
-        <div class="dialog-actions">
-          <button type="submit">保存 .env</button>
-          <button type="button" id="restartServerBtn" class="secondary">重啟伺服器</button>
-          <button type="button" id="cancelEnvSettingsDialog">關閉</button>
+    <dialog id="envSettingsDialog" class="dialog env-settings-dialog" aria-labelledby="envSettingsTitle">
+      <form id="envSettingsForm" method="dialog" class="env-settings-form">
+        <header class="env-settings-header moon-heading">
+          <h3 id="envSettingsTitle">環境設定</h3>
+          <code>.env</code>
+          <button type="button" id="cancelEnvSettingsDialog" class="muted" title="關閉" aria-label="關閉"><span aria-hidden="true">×</span></button>
+        </header>
+        <div id="envSettingsTabs" class="env-settings-tabs" role="tablist" aria-label="設定分類"></div>
+        <div id="envSettingsFields" class="env-settings-fields">
+          <details id="envSettingsExtraBox" class="env-extra-box">
+            <summary>其他環境變數</summary>
+            <div id="envSettingsExtraList" class="env-extra-list"></div>
+            <button type="button" id="addEnvExtraBtn" class="secondary">新增變數</button>
+          </details>
         </div>
+        <footer class="env-settings-footer">
+          <button type="button" id="restartServerBtn" class="muted">重啟伺服器</button>
+          <p id="envSettingsStatus" class="env-test-status" role="status"></p>
+          <button type="submit" id="saveEnvSettingsBtn">保存 .env</button>
+        </footer>
       </form>
     </dialog>
 
@@ -574,7 +652,7 @@
 
     <dialog id="modularPromptDialog" class="dialog prompt-viewer-dialog">
       <form id="modularPromptForm" method="dialog" class="stack">
-        <h3>Prompt 編輯</h3>
+        <h3 class="moon-heading">Prompt 編輯</h3>
         <div class="mode-editor-row">
           <label>
             角色模式
@@ -678,7 +756,7 @@
             <textarea id="modularPreviewCompressionPrompt" rows="12" readonly></textarea>
           </label>
         </div>
-        <div class="dialog-actions">
+        <div class="dialog-actions moon-dialog-actions">
           <button type="submit">保存 Prompt</button>
           <button type="button" id="cancelModularPromptDialog">關閉</button>
         </div>
@@ -687,6 +765,6 @@
 
     <div id="toast" class="toast"></div>
     <script src="/effects.js?v=20260525-low-power" defer></script>
-    <script type="module" src="/app.js?v=20261122-lorebook-notices"></script>
+    <script type="module" src="/app.js?v=20261128-local-channels"></script>
   </body>
 </html>

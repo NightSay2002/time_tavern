@@ -16,11 +16,13 @@ test("published defaults exclude bot credentials and identifiers", () => {
   assert.equal(Object.hasOwn(environmentValues, "QQ_BOT_APP_ID"), false);
   assert.equal(Object.hasOwn(environmentValues, "QQ_BOT_APP_SECRET"), false);
   assert.equal(Object.hasOwn(environmentValues, "QQ_ALLOWED_USER_OPENID"), false);
-  assert.equal(Object.hasOwn(environmentValues, "CHAT_IMAGE_API_KEY"), false);
+  assert.equal(Object.hasOwn(environmentValues, "CHAT_IMAGE_INPUT_MODE"), false);
+  assert.deepEqual(Object.keys(environmentValues).filter((key) => key.startsWith("CHAT_IMAGE_API_")), []);
   assert.equal(Object.hasOwn(environmentValues, "CHAT_MODEL_API_KEY"), false);
-  for (const key of ["API_PROXY_URL", "API_PROXY_USERNAME", "API_PROXY_PASSWORD"]) {
+  for (const key of ["API_PROXY_ENABLED", "API_PROXY_URL", "API_PROXY_USERNAME", "API_PROXY_PASSWORD"]) {
     assert.equal(Object.hasOwn(environmentValues, key), false);
   }
+  assert.equal(Object.hasOwn(environmentValues, "API_PRICING_OVERRIDES"), false);
   assert.deepEqual(
     Object.keys(environmentValues).filter((key) => /(?:^|_)API_KEY$/u.test(key)),
     []

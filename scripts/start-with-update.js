@@ -30,7 +30,7 @@ function run(command, args, options = {}) {
   if (result.status !== 0) {
     throw new Error(String(result.stderr || result.stdout || `${command} 執行失敗`).trim());
   }
-  return String(result.stdout || "").trim();
+  return String(result.stdout || "").trimEnd();
 }
 
 export function parseGitDivergence(value = "") {
@@ -161,10 +161,13 @@ function ensureLocalDefaultsSnapshot() {
 }
 
 function migrateLegacyMutableChanges() {
+  const hasLocalAppDefaults = fs.existsSync(LOCAL_APP_DEFAULTS_FILE);
+  const hasLocalNovelAiDefaults = fs.existsSync(LOCAL_NOVELAI_DEFAULTS_FILE);
   ensureLocalDefaultsSnapshot();
-  const entries = parseGitStatusEntries(
-    run("git", ["status", "--porcelain", "--untracked-files=no"])
-  ).filter((entry) => isLegacyMutablePath(entry.path));
+  const projectEntries = getProjectStatusEntries(run("git", ["status", "--porcelain"]));
+  // Do not treat in-progress source edits as legacy user presets.
+  if (projectEntries.some((entry) => !isLegacyMutablePath(entry.path))) return [];
+  const entries = projectEntries.filter((entry) => entry.indexStatus !== "?");
   if (entries.length === 0) {
     return [];
   }
@@ -174,6 +177,9 @@ function migrateLegacyMutableChanges() {
   }
 
   const changedPaths = entries.map((entry) => entry.path);
+  if (changedPaths.some((filePath) => filePath === "defaults/novelai-defaults.json" ? hasLocalNovelAiDefaults : hasLocalAppDefaults)) {
+    return [];
+  }
   const appDefaultsChanged = changedPaths.includes("defaults/app-defaults.json");
   const promptsChanged = changedPaths.some((filePath) => filePath === "prompts" || filePath.startsWith("prompts/"));
   if (appDefaultsChanged || promptsChanged) {

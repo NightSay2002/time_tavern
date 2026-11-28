@@ -11,6 +11,7 @@ function setup({ seconds = 15, language = "zh-TW" } = {}) {
   const warnings = [];
   const context = vm.createContext({
     safeText: (value) => String(value ?? "").trim(),
+    ASSISTANT_FEEDBACK_EMOJIS: { like: "👍", dislike: "👎" },
     discordSystemText: (value) => localizeSystemText(value, language),
     envFirstNumber: () => seconds,
     MessageFlags: { Ephemeral: 64 },
@@ -21,7 +22,9 @@ function setup({ seconds = 15, language = "zh-TW" } = {}) {
   });
   for (const [start, end] of [
     ["function splitForDiscord(", "async function replayConversationFromUserIndexLocked("],
+    ["async function sendDiscordLongMessage(", "function scheduleDiscordErrorMessageDeletion("],
     ["function scheduleDiscordErrorMessageDeletion(", "function getDiscordReplyMessageIds("],
+    ["async function addDiscordFeedbackReactions(", "async function rememberDiscordReplyAndFeedback("],
     ["async function sendInteractionPublicLongReply(", "function isUnknownInteractionError("],
     ["function isUnknownInteractionError(", "function startTypingIndicator("],
     ["async function sendDiscordArchivePublicChunks(", "function loadDiscordArchiveIntoCurrentChannel("]
@@ -101,6 +104,24 @@ test("long generated replies edit the original interaction and retain it", async
   assert.ok(interaction.calls.every(call => !call.privateMessage));
   assert.ok(interaction.calls.every(call => call.payload.allowedMentions.parse.length === 0));
   assert.equal(sent.length, 3);
+});
+
+test("long Discord chat replies preserve every character and react only on the final chunk", async () => {
+  const { context } = setup();
+  const message = mockMessage();
+  const text = `${"這是一段很長的內容。".repeat(220)}結尾`;
+  const sent = await context.sendDiscordLongMessage(message, text);
+  assert.ok(sent.length > 1);
+  assert.equal(message.sent.map((item) => item.payload).join(""), text);
+  assert.ok(message.sent.every((item) => item.payload.length <= 1800));
+
+  for (const item of sent) {
+    item.reactions = [];
+    item.react = async (emoji) => item.reactions.push(emoji);
+  }
+  await context.addDiscordFeedbackReactions(sent);
+  assert.ok(sent.slice(0, -1).every((item) => item.reactions.length === 0));
+  assert.deepEqual(sent.at(-1).reactions, ["👍", "👎"]);
 });
 
 test("a public deferred command exposes only a generic failure, with details private", async () => {

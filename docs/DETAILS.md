@@ -23,38 +23,31 @@
 
 ## 環境變數
 
-常用設定可在主頁「環境設定」編輯，保存後寫回 `.env`，並同步備份到 `data/environment.env`。若新版本缺少根目錄 `.env`，啟動時會自動從備份還原。
+常用設定可在主頁「環境設定」按分類編輯；切換分類會保留未保存的輸入，自訂環境變數在「進階」。底部「保存 .env」一次寫入所有分類，並同步備份到 `data/environment.env`。若新版本缺少根目錄 `.env`，啟動時會自動從備份還原。
 
 | 變數 | 預設 | 說明 |
 | --- | --- | --- |
 | `PORT` | `3234` | 本地 HTTP server port。 |
 | `TIME_TAVERN_AUTO_UPDATE` | `1` | 每次 `npm start` 啟動時檢查 GitHub；`0`、`false`、`off` 關閉。 |
-| `CHAT_API_PROVIDER` | `deepseek` | `deepseek`、`openai`、`gemini`、`zhipu`、`openrouter`、`custom`。 |
+| `CHAT_API_PROVIDER` | `deepseek` | 選單提供 `deepseek`、`openai`、`gemini`、`zhipu`、`openrouter`、`custom`。 |
 | `CHAT_API_RETRY_COUNT` | `3` | 連線及暫時性 HTTP 失敗的額外重試次數，0–20；20 表示首次加上重試最多 21 次。 |
 | `CHAT_API_OPENROUTER_PROVIDER` | 空白 | OpenRouter 推理供應商 slug，例如 `deepinfra`；可選精確端點如 `deepinfra/fp8`。空白自動路由。 |
 | `CHAT_API_KEY` | 空 | 正文、補寫、角色卡助手、壓縮、大模型處理與所有故事共用的對話 Key。舊版主 Key 直接沿用。 |
+| `API_PROXY_ENABLED` | `1` | API Proxy 開關；設為 `0` 時保留 Proxy 內容但所有 API 改用直連。舊設定沒有此欄位時視為啟用。 |
 | `API_PROXY_URL` | 空 | HTTP／HTTPS 網路代理網址，亦接受 `主機:連接埠`，未指定協定時使用 HTTP；留空直接連線。 |
 | `API_PROXY_USERNAME` | 空 | Proxy Basic 認證使用者名稱。 |
 | `API_PROXY_PASSWORD` | 空 | Proxy 密碼；無認證代理可留空。 |
 | `CHAT_API_BASE_URL` | 依 provider | 只有 `custom` 讀取此值；可填 Base URL 或完整 Chat Completions 路線。其他 provider 固定使用官方網址。 |
 | `CHAT_API_MODEL` | `deepseek-v4-pro` | 主對話模型；Base URL 是完整 deployment URL 時可留空。 |
-| `DEEPSEEK_*` / `OPENAI_*` / `GEMINI_*` / `ZHIPU_*` / `OPENROUTER_*` / `CUSTOM_*` | 空 | 網頁環境設定分開保存各供應商先前使用的 Key、模型與 Base URL；目前供應商的專屬 Key 優先，`CHAT_API_KEY` 只作舊設定後備，執行時不讀取其他供應商的 Key。官方 provider 的 Base URL 覆寫不再生效。 |
-| `CHAT_API_REASONING_EFFORT` | DeepSeek 為 `high`，其他為 API 預設 | 共用思考欄位。依模型選擇 `minimal`、`low`、`medium`、`high`、`max` 或 `none`，只送出該供應商與模型支援的值。關閉時不附帶使用者自訂補充。舊版 provider 專用變數仍可讀取。 |
+| 各供應商的保存欄位 | 空 | 網頁以 `CHAT_API_<PROVIDER>_*` 保存各供應商的路由、思考、逾時、重試、Token 與溫度；Key、模型和 Base URL 繼續相容原有供應商欄位。切換供應商會整組還原，不讀取其他供應商的值。 |
+| `CHAT_API_REASONING_EFFORT` | DeepSeek 為 `high`，其他為 API 預設 | 依供應商和模型選擇思考強度，或只開啟／關閉。手動填寫時只採用該組合支援的值。關閉時不附帶使用者自訂補充。舊版 DeepSeek 與 GLM 變數仍可讀取。 |
 | `CHAT_API_REQUEST_TIMEOUT_MS` | `600000` | 對話 API 逾時，毫秒。 |
 | `CHAT_API_TEST_TIMEOUT_MS` | 沿用對話 API 逾時 | 選填，只覆寫對話連接測試的上限；不再固定限制為 30 秒。 |
 | `CHAT_API_MAX_TOKENS` | `32000` | 輸出 token 上限。 |
-| `CHAT_API_MAX_TOKENS_PARAM` | `max_tokens` | 可改 `max_completion_tokens`。 |
-| `CHAT_API_TEMPERATURE` | `0.5` | 一般對話 temperature，可設定 `0–2` 並支援小數；DeepSeek 思考模式開啟時不生效。 |
+| `CHAT_API_MAX_TOKENS_PARAM` | `max_tokens` | OpenAI 官方供應商固定使用 `max_completion_tokens`；其他相容 API 可在兩種參數間切換。 |
+| `CHAT_API_TEMPERATURE` | `0.5` | 一般對話的溫度；`0` 是有效值，留空才使用預設。可用範圍依供應商和模型而定，不可調整時不送出參數。獨立大模型溫度留空時使用模型預設。 |
 | `CHAT_IMAGE_ATTACHMENT_MAX_COUNT` | `4` | 網頁與 Discord 每次最多附加圖片數。 |
 | `CHAT_IMAGE_ATTACHMENT_MAX_BYTES` | `5242880` | 每張聊天圖片大小上限，單位 bytes。 |
-| `CHAT_IMAGE_INPUT_MODE` | `main` | `main` 由主要模型直接讀圖；`specialist` 先由專用圖片模型轉成文字描述。 |
-| `CHAT_IMAGE_API_PROVIDER` | `deepseek` | 專用圖片 API provider；支援與對話 API 相同的 provider 類型。 |
-| `CHAT_IMAGE_API_OPENROUTER_PROVIDER` | 空白 | 圖片 API 獨立的 OpenRouter 推理供應商／端點；空白自動路由。 |
-| `CHAT_IMAGE_API_BASE_URL` | 依 provider | 只有圖片 provider 為 `custom` 時生效；官方 provider 使用固定網址。 |
-| `CHAT_IMAGE_API_MODEL` | 空 | 專用圖片模型；完整 deployment URL 已包含模型時可留空。 |
-| `CHAT_IMAGE_API_REASONING_EFFORT` | 依 provider | 圖片模型獨立思考強度；DeepSeek 空值使用 `high`，Gemini 可依模型選擇 `minimal`、`low`、`medium`、`high`、`xhigh` 或 `none`。 |
-| `CHAT_IMAGE_API_TEMPERATURE` | API 預設 | 圖片模型獨立 temperature，範圍 `0–2`；思考開啟時不送出。 |
-| `CHAT_IMAGE_API_KEY` | 空 | 專用圖片 API Key；只保存於 `.env` 與 `data/environment.env`。 |
 | `AI_MIN_REPLY_CHARS` | `600` | 回覆達 200 字但低於此值時嘗試補寫；錯誤訊息及不足 200 字的回覆不補寫。字數不計空白字元。 |
 | `DISCORD_BOT_TOKEN` | 空 | Discord Bot Token。 |
 | `DISCORD_CLIENT_ID` | 從 token 推斷 | 產生 Bot 邀請連結用。 |
@@ -79,7 +72,7 @@
 | `NOVELAI_PRIMARY_API_BASE_URL` | `https://api.novelai.net` | NovelAI 主 API base URL。 |
 | `NOVELAI_REQUEST_TIMEOUT_MS` | `600000` | NovelAI 請求逾時，毫秒。 |
 
-Provider 固定 Base URL（對話與圖片處理共用此對照）：
+Provider 固定 Base URL（對話與大模型共用此對照）：
 
 | Provider | Base URL |
 | --- | --- |
@@ -92,17 +85,29 @@ Provider 固定 Base URL（對話與圖片處理共用此對照）：
 
 一般 Base URL 使用 `{base}/chat/completions` 與 Bearer Token。自訂 Base URL 若已是完整的 `/deployments/{deployment}/chat/completions?...` 路線，系統會原樣使用、改用 `api-key` header，並省略 request body 的 `model`；API 輸出模型可留空。系統不會推測 deployment 名稱或自動加入 API version。
 
-舊設定若在官方 provider 填了代理、不同區域或 deployment 網址，請改選 `custom`，填回原網址及該服務的 Key／模型；不會自動搬移或混用不同供應商的 Key。圖片 API 同樣適用，且「主要模型直接處理」仍會停用專用欄位並保留內容。
+已從選單移除的供應商仍可讀取既有 `.env` 設定；網頁顯示「既有設定（舊供應商）」，不自動換 Key、模型或端點。切換並保存後無法從選單重新選回；新增其他相容服務請用 `custom`。
 
-兩組模型欄位都有「取得模型清單」，由本地 server 以尚未保存的設定（包含 Proxy 網址、帳號及密碼）呼叫 `{base}/models`。對話清單使用共用對話 Key，圖片清單使用獨立圖片 Key；不呼叫生成、不寫入 AI logs、存檔或 localStorage。選項按模型 ID 排序，可搜尋及手動輸入；刷新不會改掉目前模型。切換供應商、Key、網址或 Proxy 會清掉舊選項，較晚返回的舊請求不會覆蓋新設定。Gemini 官方回傳的 `models/` 前綴會移除，顯示名稱採用官方 `display_name`，聊天與圖片處理都使用正規化後的模型 ID。
+舊設定若在官方 provider 填了代理、不同區域或 deployment 網址，請改選 `custom`，填回原網址及該服務的 Key／模型；不會自動搬移或混用不同供應商的 Key。
+
+對話與大模型的模型清單會在開啟環境設定、變更供應商／Key／網址／Proxy 或啟用獨立大模型 API 後自動載入，也可按「取得模型清單」重試。各組各用自己的 Key，本地服務使用尚未保存的設定，不呼叫生成或寫入對話紀錄。可手動填寫模型，更新清單不會覆蓋選擇，也不會將舊供應商的結果套到新設定上。
+
+候選清單以能接收對話並回傳文字為主，排除已知的向量、重排序、語音、生圖及影片模型。模型可接受圖片輸入不代表它是生圖模型；能讀圖並以文字作答的模型會保留。OpenRouter 依對話端點及輸入／輸出模態篩選；OpenAI、Gemini 或相容服務未提供完整能力資料時，依已知模型系列及用途過濾，未列出的型號仍可自行填寫。
 
 只有 DeepSeek 保留舊版未填模型時的預設；其他供應商模型留空時，連接測試與生成會先提示設定模型，不會退回 DeepSeek 模型。模型清單仍可在模型尚未填寫時取得；完整 deployment URL 內含模型的例外維持原狀。Gemini 若在不支援的地區直連，模型清單也可能回傳 HTTP 400；需要 Proxy 時應先填好 Proxy，再取得清單。
 
-Gemini 模型清單仍使用上表的相容介面；網頁對話使用 Google 原生 `streamGenerateContent` 串流輸出，非串流呼叫、圖片理解與連接測試使用 `generateContent`。四類可調整安全過濾設定為 `OFF`。Google 不可調整的保護仍會生效，這項設定不保證所有內容都能生成。詳見 [Google 安全設定](https://ai.google.dev/gemini-api/docs/safety-settings?authuser=7&hl=en)。
+Gemini 透過 Google 原生 `/v1beta/models` 分頁取得支援 `generateContent` 的模型；去除 ID 前綴 `models/`，並使用 `displayName` 顯示名稱。網頁對話使用原生 `streamGenerateContent`，非串流呼叫與連接測試使用 `generateContent`。四類可調整安全過濾設定為 `OFF`，Google 不可調整的保護仍會生效。詳見 [Google 安全設定](https://ai.google.dev/gemini-api/docs/safety-settings?authuser=7&hl=en)。
 
 Gemini 不會自動加入額外的酒館預設提示詞；正文、助手、壓縮及圖片辨識使用各自現有的提示設定。
 
-[DeepSeek](https://api-docs.deepseek.com/api/list-models)、[OpenAI](https://developers.openai.com/api/reference/resources/models/methods/list)、[Gemini](https://ai.google.dev/gemini-api/docs/openai#list_models) 與 [OpenRouter](https://openrouter.ai/docs/api/api-reference/models/get-models) 提供模型列表介面。智譜目前未在官方文件公開通用 `/models`，因此停用清單按鈕，改連結[官方模型總覽](https://docs.bigmodel.cn/cn/guide/start/model-overview)，由使用者填入模型。自訂服務嘗試標準 `/models`；完整 deployment 網址不猜測清單路線。清單不保證聊天或圖片能力，圖片請另用「測試圖片讀取」驗證。DeepSeek、OpenAI、Gemini 的清單不含價格，介面提供官方計費連結，不估造價目。若顯示本機沒有清單介面，請重啟服務並重新整理頁面。
+[DeepSeek](https://api-docs.deepseek.com/api/list-models)、[OpenAI](https://developers.openai.com/api/reference/resources/models/methods/list)、[Gemini](https://ai.google.dev/api/models) 與 [OpenRouter](https://openrouter.ai/docs/api/api-reference/models/get-models) 使用各自的官方模型列表格式。智譜使用隨附公開目錄；平台若未提供相容的清單介面，仍可手動輸入。自訂服務使用標準 `/models`；完整 deployment 網址不猜測清單路線。清單不保證帳戶權限或圖片能力。
+
+思考及溫度的能力由所選供應商與模型決定，對話與大模型使用相同規則。切換供應商時分別保留設定；暫時不可用的溫度停用但不清空。沒有明確支援的模型或路由保留「使用 API 預設」，不猜測思考參數。
+
+| 供應商 | 思考與溫度 |
+| --- | --- |
+| [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode)、[OpenAI](https://developers.openai.com/api/docs/guides/reasoning?api-mode=chat) | 依模型提供開關及強度；DeepSeek 預設高，兩家的已知思考模式不送溫度。 |
+| [Gemini](https://ai.google.dev/gemini-api/docs/thinking)、[智譜 GLM](https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3) | 依模型提供開關或強度；Gemini 使用原生 `thinkingBudget`／`thinkingLevel`，GLM 溫度上限為 1。 |
+| [OpenRouter](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)、自訂 | OpenRouter 只對已知相容的模型送思考選項，仍受實際路由限制；自訂不依模型名稱猜測思考參數。 |
 
 OpenRouter 的模型作者與實際推理供應商不同。兩組 API 都可由[供應商 API](https://openrouter.ai/docs/api/api-reference/providers/list-all-providers)取得清單，再用 `/models?providers=<slug>` 篩選模型；圖片清單另加 `input_modalities=image`。選模型後只查該模型的[端點 API](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model)，不逐一查詢全部模型，避免延遲。選單保留原模型／端點，清單缺項時警告，不自動替換。
 
@@ -110,42 +115,41 @@ OpenRouter 的模型作者與實際推理供應商不同。兩組 API 都可由[
 
 ### 獨立大模型 API
 
-環境設定的「大模型 API」可選擇沿用對話 API，或設定獨立的供應商、Base URL、模型、Key、OpenRouter 路由、思考強度及溫度。標準壓縮、自訂大模型與跑圖提示詞大模型共用該設定；正文、補寫、助手及圖片理解不受影響。既有設定預設沿用對話 API，啟用獨立設定後若缺少必要資料會報錯，不會改用其他 Key。Key 只保存在本機環境設定及備份，不包含在作者預設或全局設定匯出中。
+環境設定的「大模型 API」可選擇沿用對話 API，或設定獨立的供應商、Base URL、模型、Key、OpenRouter 路由、思考強度、逾時、重試、Token 上限／參數及溫度。標準壓縮、自訂大模型與跑圖提示詞大模型共用該設定；正文、補寫與助手不受影響。既有設定預設沿用對話 API，啟用獨立設定後若缺少必要資料會報錯，不會改用其他 Key。Key 只保存在本機環境設定及備份，不包含在作者預設或全局設定匯出中。
 
 ### 費用與估算
 
-對話、壓縮、助手與圖片理解共用以下計價規則；AI 紀錄的「實際費用」及「估算費用」按幣種分開加總，未知顯示筆數並排除於總金額，明確回傳的 0 仍保留。
+對話、壓縮與助手共用以下計價規則；AI 紀錄的「實際費用」及「估算費用」按幣種分開加總，未知顯示筆數並排除於總金額，明確回傳的 0 仍保留。
 
 展開的 AI 紀錄只顯示送出內容、思考過程與輸出，費用和快取數據仍在摘要列。Gemini 支援的思考模型會請求思考摘要；供應商未回傳摘要或快取命中數時不推測，舊紀錄也無法補回未保存的內容。
 
 Gemini 呼叫紀錄會標示用量資料中的 `cachedContentTokenCount` 是否曾出現；單獨回傳快取數字的串流事件也會合併保存。欄位未出現不會自動記為 0；沒有收到用量資料時會另外標示，舊紀錄不會補造標記。串流中斷前尚未完成的用量資料未必能保存。
 
 - 實際費用優先：OpenRouter 回傳的 `usage.cost` 按 USD 記錄；所有平台亦可使用 `usage.cost: { "amount": 0.01, "currency": "USD" }`、`usage.cost_usd`／`costUsd`、`cost_cny`／`costCny` 或帶 `currency` 的數值 `cost` 明確回報金額與幣種。未知格式或沒有幣種的非 OpenRouter 數值不猜測。串流最後只回傳 cost 的事件也會保留，不覆蓋先前 Token 數。
-- 自訂單價：環境設定「API 計價」可新增供應商、精確模型 ID、端點、幣種與每百萬 tokens 的輸入／快取讀取／輸出價格；保存到 `.env` 的 `API_PRICING_OVERRIDES` JSON 陣列並同步備份。自訂 API 端點填完整 `/chat/completions` 網址（保存時不保留 query 或認證資訊），OpenRouter 填完整端點 tag；官方直連留空。只對精確匹配的後續請求生效，不會因切換模型而套錯；實際費用優先，其次自訂單價、指定端點費率、官方牌價。快取單價留空代表未知，明確填 0 才是免費。
-- 官方牌價估算：只限供應商與模型 ID 同時精確匹配的已核對項目，沒有匹配就顯示「價格未知」。不以名稱子字串配對，也不讓自訂服務或 OpenRouter 借用直連平台價格。估算記錄來源網址、核對日期、費率及限制；圖片處理使用自己的供應商，而不是主對話設定。
-- OpenRouter 端點估算：讀取指定模型的端點價格時，在記憶體快取最多 50 個模型、一小時。沒有實際費用時，只有目前明確指定的完整端點 tag 與快取精確匹配、Token 及費率足夠、且沒有另外的非零圖片／請求／搜尋／思考／快取寫入費率，才估算。自動路由、端點根名稱、過期價格或缺少必要資料均顯示未知；不為每次生成額外查價。
+- 官方牌價估算：只限供應商與模型 ID 同時精確匹配的已核對項目，沒有匹配就顯示「價格未知」。不以名稱子字串配對，也不讓自訂服務或 OpenRouter 借用直連平台價格。估算記錄來源網址、核對日期、費率及限制；聊天圖片與正文使用同一個主要模型設定。
+- OpenRouter 端點估算：已選路由的端點價格會在需要時背景更新，最多快取 50 個模型、一小時。沒有實際費用時，只有完整端點 tag 精確匹配、Token 及費率足夠、且沒有另外的非零圖片／請求／搜尋／思考／快取寫入費率，才估算；自動路由或過期價格不套用估算。
 - 牌價快照於 2026-10-28 更新：[DeepSeek](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)、[Gemini](https://ai.google.dev/gemini-api/docs/pricing)、[智譜](https://open.bigmodel.cn/pricing)、[OpenAI](https://developers.openai.com/api/docs/pricing)。新增 Argon、Gemini 3.8／3.6／3.5／3.1、GLM 5.3／Flash／FlashX、已核對的免費 Flash、GPT-4.1／4o 與部分 GPT-6 模型，保留既有項目。Argon 優惠價按請求日期計算，2026-12-01 UTC 起切換已公布的標準價；Gemini 3.8／3.6 於 2027-01-01 UTC 起切換。DeepSeek 使用高峰牌價作保守估算；GLM 使用標準牌價，不猜測限時折扣。其他免費額度、特殊服務層級和額外收費以平台帳單為準。
 - Gemini 4 Carbon／Hydrogen 牌價於 2026-11-15 核對。Carbon 依請求時間在 2026-12-01 UTC 切換官方優惠價及標準價；Hydrogen 使用官方標準付費價格。估算不代表免費額度或實際帳單。
-- 官方牌價快照不是即時帳單，也不會因取得 `/models` 自動更新；沒有可靠價格 API 時，不抓取網頁或混用 OpenRouter 價格。新模型或未核對版本可設定自訂單價；沒有價格或足夠用量時仍顯示具體原因，不捏造金額。沒有發出請求的本地佔位回覆不列入未知費用統計。
-- 歷史紀錄已有金額和價格來源一律保留，不因切換供應商或修改單價而重算。只有未有金額、已保存供應商與完整用量，且日期落在已核實價格有效期間內的紀錄才補估（例如 Argon）；不套用目前手動單價或過期 OpenRouter 快取來倒推舊費用。舊紀錄沒有可確認來源的金額標示為估算，核對日期留空。沒有足夠資料的紀錄不會被填入 0。
+- DeepSeek 與智譜的官方 Markdown 牌價在使用時自動刷新，成功快取 24 小時，失敗後隔 5 分鐘再試。刷新不附 API Key、不阻塞對話；離線或文件格式變更時使用上次成功結果或隨附牌價。智譜按輸入／輸出級距估算，不將暫時免費的快取儲存或折扣當成永久費率。OpenAI 和 Gemini 的模型列表不回傳單價，仍使用已核對的快照，不借用 OpenRouter 價格。沒有可信單價或完整用量時顯示未知。
+- 歷史紀錄已有金額和價格來源一律保留，不因切換供應商或牌價更新而重算。只有未有金額、已保存供應商與完整用量，且日期落在已核實價格有效期間內的紀錄才補估（例如 Argon）；不套用過期 OpenRouter 快取來倒推舊費用。舊紀錄沒有可確認來源的金額標示為估算，核對日期留空。沒有足夠資料的紀錄不會被填入 0。
 
-指定供應商時，連接測試、正文串流、助手、壓縮、補寫與圖片理解均送出 `provider.only`、`provider.order` 及 `allow_fallbacks:false`；根 slug 包含其區域／量化端點，選表格端點則固定完整 tag。空白使用 OpenRouter 自動路由。詳見[官方路由規則](https://openrouter.ai/docs/guides/routing/provider-selection)。對話與圖片路由設定互相獨立；Key 仍不進入全局匯出或作者預設。清單請求只用目前欄位的 Key，不呼叫付費生成。
+指定供應商時，連接測試、正文串流、助手、壓縮與補寫均送出 `provider.only`、`provider.order` 及 `allow_fallbacks:false`；根 slug 包含其區域／量化端點，選表格端點則固定完整 tag。空白使用 OpenRouter 自動路由。詳見[官方路由規則](https://openrouter.ai/docs/guides/routing/provider-selection)。Key 不進入全局匯出或作者預設；清單請求只用目前欄位的 Key，不呼叫付費生成。
 
-環境設定的「測試連線」不傳 `temperature`，由 deployment 使用模型預設值；正式對話仍依 `CHAT_API_TEMPERATURE` 設定送出溫度。
+環境設定的「測試連線」不傳 `temperature`，由端點使用模型預設值；正式對話只在模型支援時送出溫度。
 
-舊版 `CHAT_API_KEY2`、`CHAT_API_KEY_GROUP2` 及供應商的編號／分組 Key 已停用；原主 Key 與各供應商保存的主 Key 繼續使用，保存環境設定時會移除舊欄位。舊故事的 Key 租用資料不再讀取，頻道、對話與存檔維持原樣。專用圖片理解及 NovelAI 使用各自服務的憑證，不會將對話 Key 傳到不同服務。
+舊版 `CHAT_API_KEY2`、`CHAT_API_KEY_GROUP2` 及供應商的編號／分組 Key 已停用；原主 Key 與各供應商保存的主 Key 繼續使用，保存環境設定時會移除舊欄位。舊故事的 Key 租用資料不再讀取，頻道、對話與存檔維持原樣。NovelAI 使用自己的憑證，不會接收對話 Key。
 
 快取命中主要取決於模型、相同內容前綴、有效期及實際服務端路由。[DeepSeek](https://api-docs.deepseek.com/guides/kv_cache/) 說明自動前綴快取與 best-effort 命中，未承諾每個故事分配一把 API Key 能提升命中率；[OpenAI](https://developers.openai.com/api/docs/guides/prompt-caching) 說明組織與區域隔離，以及模型相關的快取路由；[OpenRouter](https://openrouter.ai/docs/guides/best-practices/prompt-caching) 則受實際推理供應商與端點影響。因此本程式不再以分 Key 提高命中率，也不保證不同帳戶、組織或代理之間共用快取；`prompt_cache_key` 等快取參數與登入用的 API Key 不同。實際命中仍以 API 回傳的 usage 為準。
 
-「API Proxy」是連線代理，不是 API Base URL。所有供應商（包含使用固定官方網址者）的對話串流、正文、壓縮、大模型、補寫、專用圖片理解、NovelAI 及模型／供應商清單都會經過它。連接測試與清單查詢使用表單內尚未保存的 Proxy；保存後，下一次正式請求立即生效，原有請求可完成。關閉代理只需清空 `API_PROXY_URL`。Discord／QQ Bot、附件下載、Git、npm 與瀏覽器連線不套用此代理。
+「API Proxy」是連線代理，不是 API Base URL。所有供應商（包含使用固定官方網址者）的對話串流、正文、壓縮、大模型、補寫、NovelAI 及模型／供應商清單都會經過它。連接測試與清單查詢使用表單內尚未保存的 Proxy；保存後，下一次正式請求立即生效，原有請求可完成。關閉開關會保留 Proxy 網址與認證內容並改用直連；舊版沒有 `API_PROXY_ENABLED` 時仍視為啟用。Discord／QQ Bot、附件下載、Git、npm 與瀏覽器連線不套用此代理。
 
 例如 `API_PROXY_URL=http://proxy.example.com:8080`，帳號與密碼分別填入其他兩欄；也支援 `http://使用者:密碼@主機:連接埠`，特殊字元需 URL 編碼，兩個獨立認證欄位有值時優先使用。HTTPS 代理與上游 HTTPS 均維持憑證驗證；代理失敗不自動改成直連，生成仍受既有逾時、重試及停止控制。僅支援 HTTP／HTTPS，未支援 SOCKS。三項 Proxy 設定只保存於 `.env` 與 `data/environment.env`，不放入全局設定匯出、作者預設或 AI logs；匯入全局設定仍保留目前本機 Proxy。
 
 環境設定的「API 失敗重試次數」對應 `CHAT_API_RETRY_COUNT`，保存後下一次請求生效。未設定、空白或無效值預設額外重試 3 次；0 關閉重試，整數上限 20，負數視為 0、過大值限制為 20。只重送同一份模型請求，沿用原 Key、模型、路由和訊息，不重跑整個對話工作流，不重複執行已完成的壓縮或跑圖動作。
 
-適用網頁／Discord／QQ 的主對話、助手、大模型處理、補寫及對話 API 連接測試；不影響專用圖片理解 API、NovelAI 生成、模型清單或 Bot 登入重試。重試 `fetch failed`、暫時性網路連線錯誤及 HTTP 408、429、500、502、503、504；400、401、403、404、無效網址、憑證錯誤不重試。已取得成功回應後的 JSON 解析錯誤、回應讀取失敗與串流中斷不重試，避免重複輸出。
+適用網頁／Discord／QQ 的主對話、助手、大模型處理、補寫及對話 API 連接測試；不影響 NovelAI 生成、模型清單或 Bot 登入重試。重試 `fetch failed`、暫時性網路連線錯誤及 HTTP 408、429、500、502、503、504；400、401、403、404、無效網址、憑證錯誤不重試。已取得成功回應後的 JSON 解析錯誤、回應讀取失敗與串流中斷不重試，避免重複輸出。
 
-等待依序為 1、2、4、8、10 秒，之後維持 10 秒；上游提供有效 `Retry-After` 時至少等待指定時間。整組失敗重試共用該次 API 逾時上限；對話連接測試使用尚未保存的 `CHAT_API_REQUEST_TIMEOUT_MS`（或明確設定的 `CHAT_API_TEST_TIMEOUT_MS`），圖片連接測試使用圖片 API 的有效逾時，不再額外截短為 30 秒。逾時包括等待、重試及完整回應讀取，錯誤訊息使用這次請求建立時的上限，不讀取之後變更的全局值。計時器最小 1 秒、最大 2,147,483,647 毫秒，避免溢位立即中斷。`/stop`、網頁停止及逾時都會中止等待，不再發出下一次請求。中間失敗不建立聊天紀錄或重複保存完整 AI log，最終失敗才沿用既有回滾／錯誤顯示。網路斷線無法保證上游尚未處理請求，重試可能重複計費。
+等待依序為 1、2、4、8、10 秒，之後維持 10 秒；上游提供有效 `Retry-After` 時至少等待指定時間。整組失敗重試共用該次 API 逾時上限；對話連接測試使用尚未保存的 `CHAT_API_REQUEST_TIMEOUT_MS`（或明確設定的 `CHAT_API_TEST_TIMEOUT_MS`），不再額外截短為 30 秒。逾時包括等待、重試及完整回應讀取，錯誤訊息使用這次請求建立時的上限，不讀取之後變更的全局值。計時器最小 1 秒、最大 2,147,483,647 毫秒，避免溢位立即中斷。`/stop`、網頁停止及逾時都會中止等待，不再發出下一次請求。中間失敗不建立聊天紀錄或重複保存完整 AI log，最終失敗才沿用既有回滾／錯誤顯示。網路斷線無法保證上游尚未處理請求，重試可能重複計費。
 
 Gemini 連接測試允許最多 4096 個輸出 tokens（包含模型思考），仍只要求回答 `OK`；不改動正式對話的模型、思考設定或輸出長度。空白回應不再算測試成功，輸出預算耗盡時會單獨提示。Google 說明思考與輸出共用輸出預算，過小的上限可能只產生思考或空白正文，詳見[官方思考文件](https://ai.google.dev/gemini-api/docs/thinking#token-limits-and-max_output_tokens)。
 
@@ -156,11 +160,11 @@ API 成功但 `content` 空白時，仍維持原有一次空白回應重試；�
 思考模式：
 
 - DeepSeek 支援關閉及 `low`、`high`、`max`；未指定時維持高強度。
-- GLM 4.5 以上可關閉思考；`reasoning_effort` 強度只在 GLM 5.2 以上送出。
-- Google 對話及圖片 API 使用獨立的 `CHAT_API_REASONING_EFFORT` 與 `CHAT_IMAGE_API_REASONING_EFFORT`：Gemini 2.5 轉成原生 `thinkingBudget`，Gemini 3 及以後的支援模型轉成 `thinkingLevel`。前後端共用模型能力判斷，未知模型使用 API 預設，不猜測能力；未選或不支援的值不送出。詳見 [Google 思考設定](https://ai.google.dev/api/generate-content#ThinkingConfig)。
+- GLM 5.3／Flash／FlashX／Legal 只能選低／高／最大，不能關閉；舊「關閉」設定會當成低。GLM 5.2 可選關閉／高／最大，舊低或中按官方規則映射為高。已支援的較舊系列可關閉思考，但不傳強度。GLM 可在思考開啟時使用 0–1 的溫度。[智譜思考參數](https://docs.bigmodel.cn/cn/guide/capabilities/thinking-mode)
+- Google 對話 API 的 `CHAT_API_REASONING_EFFORT`：Gemini 2.5 轉成原生 `thinkingBudget`，Gemini 3 及以後的支援模型轉成 `thinkingLevel`。前後端共用模型能力判斷，未知模型使用 API 預設，不猜測能力；未選或不支援的值不送出。詳見 [Google 思考設定](https://ai.google.dev/api/generate-content#ThinkingConfig)。
 - `gemini-4-carbon`、`gemini-4-argon`、Gemini 3.8 Flash、3.1 Pro 支援低／中／高；Carbon 和 Argon 官方預設為中。`gemini-4-hydrogen` 支援低／中／高／`xhigh`（極高），預設為高，極高可能增加延遲與 token 用量。Gemini 3 Pro 提供低／高。Gemini 3 Flash、3.1 Flash-Lite、3.5 Flash-Lite、3.6 Flash 及 Robotics ER 2 另提供 `minimal`（極低）；3.1 Flash-Lite Image 只提供極低／高。
 - Gemini 2.5 Pro／Flash／Flash-Lite 可選低／中／高，其中 Flash／Flash-Lite 可選 `none`；2.5 Pro、Gemini 3 及 Argon 不提供關閉。Google 不提供 `max`；切換供應商留下的 `max` 不會送到 Google。
-- OpenAI 只在支援 `reasoning_effort: none` 的 GPT-5.1 以上非 Pro 模型顯示關閉；其他模型與自訂 provider 保留 API 預設。
+- OpenAI GPT-5／mini／nano 可選極低／低／中／高，GPT-5.1 可選關閉／低／中／高，GPT-5.4／mini 另有極高。OpenAI 官方請求一律使用 `max_completion_tokens`；GPT-5 系列使用 API 預設或已開啟思考時不傳溫度。自訂 API 仍依環境設定選擇 token 參數。
 - 只要目前請求實際解析為 `none`，網頁與 Discord 都不會把「使用者自訂補充」附加到該次模型輸入；使用者原訊息及已存資料不會刪除。
 
 ## 介面語言
@@ -172,14 +176,10 @@ API 成功但 `content` 空白時，仍維持原有一次空白回應重試；�
 GLM 與圖片輸入：
 
 - `glm-5.3` 是文字模型；`glm-5.3-flash` 原生支援文字與圖片。兩者都使用同一個 `CHAT_API_MODEL` 欄位，程式不會因附件自動切換模型。
-- 網頁切換 provider 時會保存目前 Key、模型與 Base URL 到該供應商的本機欄位，再帶入新供應商先前保存的值；切回 DeepSeek 會恢復原本的 DeepSeek Key 與模型。
+- 網頁在對話或大模型 API 切換 provider 時，會保存目前供應商的完整生成設定，再整組載入新供應商先前保存的值；切回原供應商會恢復原本的 Key、模型、Token、溫度等設定。
 - 網頁與 Discord 支援 PNG、JPEG、WebP、GIF，可只傳圖片或同時輸入文字。圖片會隨 user 訊息保存，編輯重算與 `/reload` 會保留原附件。
-- `CHAT_IMAGE_INPUT_MODE=main` 時，圖片使用 OpenAI-compatible `messages[].content[]` 的 `image_url` Base64 Data URL 直接交給主要模型，維持舊版行為。
-- `CHAT_IMAGE_INPUT_MODE=specialist` 時，一次最多四張圖片會先交給獨立圖片 API，依序辨識人物、物件、文字、場景、動作與圖片間關係；主要模型、壓縮、補寫與助手只收到隱藏文字描述，不收到原圖。
-- 圖片 API 的思考強度與溫度完全獨立於主要對話。DeepSeek 空白思考設定解析為高強度；有效思考強度為極低／低／中／高／最大時，溫度保留但不送出。`none` 或未明確控制的 API 預設可送出已設定的溫度。主要模型直接處理模式停用專用欄位，但保留目前內容。
-- 專用辨識結果與圖片及使用者文字的指紋保存在 user 訊息內；`/reload`、`/quick_send` 或訊息編輯的內容完全相同時直接複用，文字或圖片改變才重新辨識。原圖仍保留於聊天與對話存檔。
-- 專用圖片 API 缺少 Key／模型、連線失敗或回傳空白時會停止該回合並套用既有無效對話回滾，不會讓主要模型在沒有圖片資訊時猜測。環境設定的「測試圖片讀取」會實際傳送一張標準 RGBA 32×32 PNG。
-- AI 呼叫紀錄的 purpose 為 `image_understanding`，只保留圖片類型與大小，不保存第二份 Base64。`CHAT_IMAGE_API_KEY` 不加入故事 Key 分頁、作者預設或全局設定匯出。
+- 圖片固定使用 OpenAI-compatible `messages[].content[]` 的 `image_url` Base64 Data URL 直接交給目前的主要對話模型，不會轉送到另一組圖片 API。
+- 若目前模型或供應商拒絕圖片格式，該回合會停止並顯示「請更換支援圖片輸入的主要模型」提示；原圖仍保留於聊天與對話存檔，可在更換模型後重算。
 - 智譜參考：[GLM-5.3](https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3)、[GLM-5.3-Flash](https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash)。
 
 ## 主頁功能細節
@@ -202,12 +202,15 @@ GLM 與圖片輸入：
 - 角色卡區的「全局世界書」可建立所有角色卡共用的條目；總開關與每條條目均可獨立啟停，觸發規則沿用單卡世界書，助手模式不套用。
 - 角色卡編輯器的「加入全局世界書」會立即複製目前編輯中的有效條目，包含尚未保存的修改；角色卡原條目保留。全局已有的同名條目與本批重複名稱會略過（忽略首尾空白、大小寫及繁簡差異），不覆蓋既有內容。新條目使用獨立 ID，保留啟用狀態、關鍵字、永久啟用與機率；全局總開關不變，未完成條目會略過並提示數量。
 - 世界書關鍵字只比對本次使用者實際輸入和上一則可見 AI 對話，不掃描附加到模型輸入的世界書、系統補充或其他自動生成內容；全局與角色卡條目不會互相連鎖觸發。AI 在對話中自然說出的文字仍會正常參與下回合的判斷。
-- 本回合實際套用世界書時，正文開頭顯示 `【!! 世界書觸發了 條目一、條目二】`，回合尾提示可在下一次輸入加入 `{{保持世界}}`。同次 user 輸入含 `{{保持世界}}` 時，該回合不套用關鍵字或永久啟用的角色卡／全局世界書；指令本身不會作為普通對話內容送給 AI。
+- 本輪已套用的條目只在正文開頭顯示。若 AI 正文命中下一輪可觸發的關鍵字，回覆末尾才預告條目。輸入含 `{{保持世界}}` 時，本輪不新套用角色卡或全局世界書（含永久啟用條目），不移除歷史上下文。
 - 支援 SillyTavern JSON、PNG、JPG/JPEG 匯入。
 - 匯出時有封面輸出帶資料 JPG，沒有封面輸出 JSON。
 
 Prompt 與大模型：
 
+- 側欄「破甲內容」區塊依序放置「編輯破甲內容」、「assistant續寫」與「改詞」；破甲內容是所有故事共用的正文設定，可按對話 API 供應商分別編輯，並選擇原樣放在正文 system prompt 的頭或尾。生成時只使用目前對話供應商的內容；空白時不加入任何文字，程式不會替內容加標題。
+- 「assistant續寫」是所有故事共用的正文設定。啟用且內容非空白時，初次正文請求會在最近對話後附加一則隱藏的 `assistant` message，模型只需接著生成；該開頭不寫入聊天或存檔，也不套用到助手卡、壓縮、大模型及最低字數補寫。
+- 正文 system prompt 依序使用正文主要規則、目前角色卡內容及正文輸出規則，不再自動加入 `【主要規則】`、`【多角色卡列表】`、角色編號、`【輸出規則】`、`【處理要求】` 或額外處理說明。
 - 每個 Prompt 模式有一個固定啟用的「標準壓縮模型」。
 - 可建立自訂大模型保存事件、玩家資料、跑圖 prompt、配角資料等。
 - 觸發條件包含上下文輪數、每回合、指定回合、關鍵字。
@@ -341,7 +344,7 @@ Discord 行為：
 - 第一個發言者自動成為 `user1`，第二個成為 `user2`。
 - `/player_set 2` 可手動把自己設成 `user2`。
 - 使用者編輯 Discord 原訊息時，Bot 會從該訊息建立備份並重新生成後續分支。
-- AI 正文會自行加上 `👍` / `👎` 反應；點擊後會把回饋附到下一則 user 訊息。
+- AI 正文過長時會優先在換行或標點後完整分段，不會省略中間內容；`👍` / `👎` 反應只加在最後一段，點擊後會把回饋附到下一則 user 訊息。
 
 Discord Developer Portal 設定：
 
@@ -408,9 +411,9 @@ Git 追蹤的 `defaults/app-defaults.json` 與 `defaults/novelai-defaults.json` 
 
 Prompt 模式與助手 Prompt 都包含在全局設定 JSON，不再分散寫入 `prompts/`。目前正在使用的 Prompt 同時保存在 `data/app-state.json`；按下「使用作者預設」後會立即套用作者版本。
 
-改詞規則包含在全局設定匯入、匯出及作者預設中；舊版設定檔沒有改詞欄位時保留現有規則。首次啟動使用隨附作者預設。
+各供應商的破甲內容、assistant續寫與改詞規則包含在全局設定匯入、匯出及作者預設中；舊版單一破甲內容會自動複製到所有既有供應商，升級後不會消失。沒有破甲內容時視為空白，沒有 assistant續寫或改詞欄位時保留現有設定。首次啟動使用隨附作者預設；作者改詞已同步目前的 Prompt 與 57 條規則。
 
-每次送出時，只附上在本次完整模型請求文字中實際替換的規則；未命中任何規則時不附加改詞說明。原詞及替換詞會自動辨識繁體、簡體字形；實際替換值保留規則中設定的文字。編輯器會即時標示重複的原詞或替換詞，繁簡字形視為重複，停用的規則亦須避免重複。
+改詞視窗將 Prompt 與替換規則分區編輯。手機預設收合 Prompt，並把同一條規則的原詞、替換詞上下排列；下方一直保留新增與保存按鈕。Prompt 可編輯完整說明文字；每次送出時只在其後列出本次完整模型請求中實際命中的替換規則，未命中時不附加 Prompt 或規則。原詞及替換詞會自動辨識繁體、簡體字形；實際替換值保留規則中設定的文字。編輯器會即時標示重複的原詞或替換詞，繁簡字形視為重複，停用的規則亦須避免重複。
 
 可提交的發布內容：
 
@@ -435,10 +438,11 @@ NovelAI 圖片歷史與參考圖草稿保存在瀏覽器，不包含在 `data/` 
 | `GET` / `PUT` | `/api/ui-language` | 讀取或保存全域介面語言。 |
 | `GET` / `PUT` | `/api/env` | 讀取或保存 `.env`。 |
 | `POST` | `/api/chat-api/test` | 測試對話 API。 |
-| `POST` | `/api/chat-image-api/test` | 使用尚未保存的設定實際測試圖片讀取。 |
 | `POST` | `/api/restart` | 排程重啟 server。 |
 | `GET` / `PUT` | `/api/time-tracking` | 讀取或保存時間統計。 |
 | `GET` / `PUT` | `/api/global-lorebook` | 讀取或保存所有角色卡共用的全局世界書。 |
+| `GET` / `PUT` | `/api/jailbreak-content` | 讀取或保存各對話 API 供應商的正文破甲內容及頭／尾位置。 |
+| `GET` / `PUT` | `/api/assistant-continuation` | 讀取或保存正文的隱藏 assistant 續寫開頭。 |
 | `POST` | `/api/global-lorebook/entries` | 將條目追加到全局世界書，只加入不重名的有效條目。 |
 | `GET` / `PUT` | `/api/context-compression` | 讀取或保存模型內容。 |
 | `GET` | `/api/defaults/export` | 取得不含密鑰與對話的全局設定 JSON。 |
@@ -462,6 +466,8 @@ NovelAI 圖片歷史與參考圖草稿保存在瀏覽器，不包含在 `data/` 
 | `POST` | `/api/chat/send-stream` | 網頁串流送出一輪對話。 |
 | `POST` | `/api/chat/stop` | 停止目前故事的生成；閒置時不修改 Key 或故事。 |
 | `POST` | `/api/chat/reload` | 依 `num`、`comment` 改寫較早的使用者輸入並重算。 |
+| `GET` / `POST` | `/api/conversation-contexts` | 列出頻道，或傳入 `name`（1 至 40 字）建立並切換到新的本地頻道。 |
+| `PUT` / `DELETE` | `/api/conversation-context` | 以 `contextId` 切換或刪除頻道故事；預設本地對話不可刪除。 |
 | `GET` / `POST` | `/api/sessions`、`/api/sessions/save` | 列出或建立網頁對話存檔。 |
 | `GET` / `DELETE` | `/api/sessions/:id` | 預覽或刪除網頁對話存檔。 |
 | `POST` | `/api/sessions/:id/load` | 載入存檔的對話專屬狀態；不覆蓋全域角色卡、助手、Prompt 或設定。 |
@@ -474,14 +480,14 @@ NovelAI 圖片歷史與參考圖草稿保存在瀏覽器，不包含在 `data/` 
 
 | 檔案或目錄 | 說明 |
 | --- | --- |
-| `data/app-state.json` | 全域 runtime 設定、目前網頁故事 ID、Discord／QQ 輕量索引、目前 Prompt 與對話存檔摘要；不保存完整對話、AI logs、角色卡或完整存檔。 |
+| `data/app-state.json` | 全域 runtime 設定、目前網頁故事 ID、本地／Discord／QQ 頻道索引、目前 Prompt 與對話存檔摘要；不保存完整對話、AI logs、角色卡或完整存檔。 |
 | `data/ai-logs.json` | 所有本地、Discord 與 QQ 故事共用的最近 200 筆 AI 呼叫紀錄；使用分塊去重格式保存。 |
 | `data/app-defaults.json` | 使用者本機主功能、角色卡與 Prompt 預設。 |
 | `data/novelai-defaults.json` | 使用者本機 NovelAI 預設。 |
 | `data/environment.env` | 根目錄 `.env` 的完整本機備份，包含 Token 與 API Key。 |
 | `data/cardstate.json` | 角色卡、助手與全局世界書的獨立資料檔；內容未變更時不重複寫入。 |
 | `data/saved-sessions/` | 每個網頁對話存檔各自一份對話專屬快照；只保存對話、回合、時間進度、壓縮內容、該角色 runtime 與 AI logs，不保存角色卡、助手、Prompt 或全域設定。 |
-| `data/conversation-contexts/` | 本地故事、每個 Discord 頻道／私訊及每個 QQ C2C OpenID 各自一份 runtime；保存對話、角色／助手、回合、時間進度、壓縮內容、角色 runtime 與玩家分配，不保存全局 AI logs。舊共享對話首次升級時會移入原 `lastDiscordChannelId`。QQ 檔名只使用 OpenID 雜湊。 |
+| `data/conversation-contexts/` | 每個本地頻道、Discord 頻道／私訊及 QQ C2C OpenID 各自一份 runtime；保存對話、角色／助手、回合、時間進度、壓縮內容、角色 runtime 與玩家分配，不保存全局 AI logs。舊共享對話首次升級時會移入原 `lastDiscordChannelId`。QQ 檔名只使用 OpenID 雜湊。 |
 | `data/conversation-images/` | 目前對話跑圖暫存；未被目前對話引用時自動清除。 |
 | `data/saved-session-images/` | 各對話存檔引用的跑圖；刪除該存檔時一併刪除。 |
 | `data/novelai-album/` | NovelAI 收藏圖片與 index。 |

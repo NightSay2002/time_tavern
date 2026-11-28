@@ -1,3 +1,7 @@
+import { listZhipuModels } from "./official-api-pricing.js";
+
+const OPENROUTER_CHAT_ENDPOINT = "/api/v1/chat/completions";
+
 function text(value) {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -64,9 +68,56 @@ export function adaptChatApiRequestBody(requestBody = {}, completionsUrl = "") {
   return output;
 }
 
+function isChatCatalogModel(id, item, { provider, imageOnly }) {
+  const name = id.toLowerCase();
+  const normalizeModalities = (value) => Array.isArray(value)
+    ? value.map((modality) => text(modality).toLowerCase()).filter(Boolean)
+    : value;
+  const output = normalizeModalities(
+    item.architecture?.output_modalities ?? item.output_modalities ?? item.inference_metadata?.response_modality
+  );
+  const input = normalizeModalities(
+    item.architecture?.input_modalities ?? item.input_modalities ?? item.inference_metadata?.request_modality
+  );
+  if (Array.isArray(output) && (!output.length || output.some((modality) => modality !== "text"))) return false;
+  if (Array.isArray(input) && (!input.includes("text") || (imageOnly && !input.includes("image")))) return false;
+
+  if (provider === "openrouter") {
+    return !Array.isArray(item.endpoints) || item.endpoints.includes(OPENROUTER_CHAT_ENDPOINT);
+  }
+  if (provider === "cohere") {
+    return (!Array.isArray(item.endpoints) || item.endpoints.includes("chat")) && item.is_deprecated !== true;
+  }
+  if (provider === "mistral") {
+    return item.capabilities?.completion_chat === true && (!imageOnly || item.capabilities?.vision === true) && item.archived !== true;
+  }
+  if (provider === "byteplus" && Array.isArray(item.api_supported)) {
+    return item.api_supported.some((value) => /chat(?:[._/-]?completions)?/iu.test(String(value))) &&
+      (!imageOnly || !Array.isArray(item.modalities) || item.modalities.includes("image"));
+  }
+  if (provider === "gemini") {
+    return Array.isArray(item.supportedGenerationMethods) &&
+      item.supportedGenerationMethods.includes("generateContent") &&
+      /^(?:gemini-(?:[0-9]|(?:flash(?:-lite)?|pro)-latest$|exp-)|gemma-\d)/u.test(name) &&
+      !/(?:^|-)(?:image|video|tts|live|audio|speech|transcribe|embedding)(?:-|$)/u.test(name);
+  }
+  if (provider === "openai") {
+    // Fine-tuned IDs carry the base model before the first separator.
+    const base = name.startsWith("ft:") ? name.split(":")[1] : name;
+    return /^(?:gpt-(?:\d|oss-)|chatgpt-|o[1-9](?:-|$))/u.test(base) &&
+      !/^(?:gpt-5(?:\.\d+)?|o[13])-pro(?:-|$)/u.test(base) &&
+      !/(?:^|-)(?:audio|realtime|live|tts|transcribe|image|instruct|codex|deep-research)(?:-|$)/u.test(base);
+  }
+  if (provider === "qwen" && /^decision-model(?:-|$)/u.test(name)) return false;
+  // Compatible proxies may use private names and omit capabilities entirely.
+  const slug = name.split("/").at(-1);
+  return !/(?:^|-)(?:embeddings?|embed|rerank(?:er)?|moderation|whisper|tts|asr|transcrib(?:e|er)|transcription|ocr)(?:[.:-]|$)/u.test(slug) &&
+    !/^(?:bge-|e5-|dall-e-|gpt-image-|imagen-|veo-|sora-|lyria-|flux(?:[.-]|$)|cog(?:view|videox)-)/u.test(slug);
+}
+
 export async function listChatApiModels(config = {}, fetchImpl = fetch) {
   if (config.provider === "zhipu") {
-    throw new Error("智譜官方文件未公開通用模型列表 API；請參閱官方模型總覽並手動填寫，不能將 OpenAI 相容視為支援 /models。");
+    return listZhipuModels(config.imageOnly, fetchImpl);
   }
   if (!config.apiKey && config.provider !== "openrouter") {
     throw new Error("請先填寫目前供應商的 API Key。");
@@ -85,13 +136,30 @@ export async function listChatApiModels(config = {}, fetchImpl = fetch) {
     throw new Error("請設定有效的 API Base URL。");
   }
   url.pathname = url.pathname.replace(/\/chat\/completions\/?$/u, "/models");
+  const gemini = config.provider === "gemini";
+  const qwen = config.provider === "qwen";
+  if (gemini) url.pathname = url.pathname.replace(/\/openai\/models$/u, "/models");
+  if (qwen) {
+    url.pathname = url.pathname.replace(/\/compatible-mode\/v1\/models$/u, "/api/v1/models");
+    url.searchParams.set("page_no", "1");
+    url.searchParams.set("page_size", "100");
+  }
+  if (config.provider === "cohere") {
+    url.pathname = "/v1/models";
+    url.search = "";
+    url.searchParams.set("endpoint", "chat");
+    url.searchParams.set("page_size", "1000");
+  }
   if (config.provider === "openrouter") {
+    url.searchParams.set("endpoints", OPENROUTER_CHAT_ENDPOINT);
+    url.searchParams.set("output_modalities", "text");
     if (config.openrouterProvider) url.searchParams.set("providers", text(config.openrouterProvider).split("/")[0]);
     if (config.imageOnly) url.searchParams.set("input_modalities", "image");
   }
   const headers = { accept: "application/json" };
   if (config.apiKey) {
-    headers.Authorization = `Bearer ${config.apiKey}`;
+    if (gemini) headers["x-goog-api-key"] = config.apiKey;
+    else headers.Authorization = `Bearer ${config.apiKey}`;
   }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
@@ -120,14 +188,18 @@ export async function listChatApiModels(config = {}, fetchImpl = fetch) {
       } catch {
         throw new Error("模型清單不是有效的 JSON 回應。");
       }
-      if (!Array.isArray(payload?.data)) {
+      const cohere = config.provider === "cohere";
+      const qwenOutput = qwen && Array.isArray(payload?.output?.models) ? payload.output : null;
+      const items = qwenOutput?.models ?? (gemini || cohere ? payload?.models : payload?.data);
+      if (!Array.isArray(items)) {
         throw new Error("平台未回傳標準模型清單，請手動填寫模型。");
       }
-      for (const item of payload.data) {
-        const id = config.provider === "gemini" ? text(item?.id).replace(/^models\//u, "") : text(item?.id);
-        if (id && id.length <= 256) {
+      for (const item of items) {
+        const id = gemini ? text(item?.name).replace(/^models\//u, "")
+          : cohere ? text(item?.name) : qwenOutput ? text(item?.model) : text(item?.id);
+        if (id && id.length <= 256 && isChatCatalogModel(id, item, config)) {
           models.set(id, {
-            id, name: text(item.name || (config.provider === "gemini" ? item.display_name : "")).slice(0, 256) || id,
+            id, name: text(gemini ? item.displayName : item.name).slice(0, 256) || id,
             ...(config.provider === "openrouter" ? {
               pricing: normalizeOpenRouterPricing(item.pricing),
               inputModalities: Array.isArray(item.architecture?.input_modalities) ? item.architecture.input_modalities.filter((value) => typeof value === "string") : [],
@@ -136,15 +208,30 @@ export async function listChatApiModels(config = {}, fetchImpl = fetch) {
           });
         }
       }
-      if (!payload.has_more) {
+      if (qwenOutput) {
+        const total = Number(qwenOutput.total);
+        const pageNo = Number(qwenOutput.page_no);
+        const pageSize = Number(qwenOutput.page_size);
+        if (!Number.isFinite(total) || total <= pageNo * pageSize) {
+          return [...models.values()].sort((a, b) => a.id.localeCompare(b.id));
+        }
+        const nextPage = pageNo + 1;
+        if (!Number.isInteger(nextPage) || nextPage < 2 || !Number.isInteger(pageSize) || pageSize < 1) {
+          throw new Error("模型清單分頁異常，請稍後重試。");
+        }
+        url.searchParams.set("page_no", String(nextPage));
+        continue;
+      }
+      const pageToken = gemini ? text(payload.nextPageToken) : cohere ? text(payload.next_page_token) : "";
+      if (gemini || cohere ? !pageToken : !payload.has_more) {
         return [...models.values()].sort((a, b) => a.id.localeCompare(b.id));
       }
-      const cursor = text(payload.last_id) || text(payload.data.at(-1)?.id);
+      const cursor = gemini || cohere ? pageToken : text(payload.last_id) || text(items.at(-1)?.id);
       if (!cursor || cursors.has(cursor)) {
         throw new Error("模型清單分頁異常，請稍後重試。");
       }
       cursors.add(cursor);
-      url.searchParams.set("after", cursor);
+      url.searchParams.set(gemini ? "pageToken" : cohere ? "page_token" : "after", cursor);
     }
     throw new Error("模型清單分頁過多，請手動填寫模型。");
   } finally {
