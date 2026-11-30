@@ -9447,18 +9447,27 @@ function buildSimpleCompressedReasonerMessages(currentState, runtimeUserName = "
         getSimpleCompressedContextMessages(currentState, runtimeUserName)
       )
     }),
-    currentState.assistantContinuation
+    currentState.assistantContinuation,
+    { provider: getChatApiProvider(), model: getChatApiModel("reasoner_history_chat") }
   );
 }
 
 function buildModularPromptPreview(currentState, mode = "single", configInput = {}) {
   const normalizedMode = normalizeRoleCardMode(mode);
   const config = normalizeModularPromptConfig(configInput, normalizedMode);
+  const compressionProvider = useSpecialistModelApi("context_compression")
+    ? resolveModelApiConfig().provider
+    : getChatApiProvider();
+  const compressionPrompt = composeReasonerSystemPrompt(
+    [buildContextCompressionInstructionPrompt(currentState, config)],
+    currentState.jailbreakContent,
+    compressionProvider
+  );
   return {
     mode: normalizedMode,
     reasonerHistorySystemPrompt: buildSimpleCompressedReasonerStaticSystemPrompt(currentState, "", config),
-    contextCompressionPrompt: buildContextCompressionInstructionPrompt(currentState, config),
-    contextCompressionSystemPrompt: buildContextCompressionInstructionPrompt(currentState, config)
+    contextCompressionPrompt: compressionPrompt,
+    contextCompressionSystemPrompt: compressionPrompt
   };
 }
 
@@ -10559,6 +10568,7 @@ async function callChatApiCompletionRaw({
   let networkRetryCount = 0;
   const appendAiLog = (entry) => appendAiLogToState({ ...entry, networkRetryCount, lengthRetryCount: retryCount, emptyRetryCount }, targetState);
   const modelApi = useSpecialistModelApi(purpose) ? resolveModelApiConfig() : null;
+  const apiProvider = modelApi ? modelApi.provider : getChatApiProvider();
   const apiLabel = modelApi ? "大模型 API" : "對話 API";
   const apiKey = modelApi ? modelApi.apiKey : getChatApiKey(purpose, targetState, conversationContextId);
   if (modelApi && !apiKey) throw new Error("大模型 API 未設定 Key，請先到環境設定填寫。");
@@ -10570,8 +10580,18 @@ async function callChatApiCompletionRaw({
     model,
     environmentMaxTokens: modelApi?.maxTokens
   });
+  // Preserve the instruction's existing role and prepare from the original messages on every retry.
+  const preparedMessages = isContextCompressionPurpose(purpose)
+    ? appendAssistantContinuationMessage(
+      messages.map((message, index) => index === 0 && typeof message.content === "string"
+        ? { ...message, content: composeReasonerSystemPrompt([message.content], targetState.jailbreakContent, apiProvider) }
+        : message),
+      targetState.assistantContinuation,
+      { provider: apiProvider, model }
+    )
+    : messages;
   const wordRules = normalizeWordReplacements(targetState.wordReplacements);
-  const localizedMessages = prepareWordReplacementMessages(localizeChatApiMessages(messages, getUiLanguage()), wordRules);
+  const localizedMessages = prepareWordReplacementMessages(localizeChatApiMessages(preparedMessages, getUiLanguage()), wordRules);
   const requestMessages = sanitizeChatApiMessagesForLog(localizedMessages);
   if (!apiKey) {
     const placeholder = getMissingChatApiKeyPlaceholder(purpose);
@@ -10615,7 +10635,6 @@ async function callChatApiCompletionRaw({
   if (!model && !isDeploymentChatCompletionsUrl(completionsUrl)) {
     throw new Error(modelApi ? "尚未設定大模型 API 的模型。" : "尚未設定目前供應商的 API輸出模型，請取得模型清單後選擇或手動填寫。");
   }
-  const apiProvider = modelApi ? modelApi.provider : getChatApiProvider();
   const route = modelApi ? modelApi.openrouterProvider : envFirstText(["CHAT_API_OPENROUTER_PROVIDER"], "");
   refreshRequestPricing(apiProvider, model, route);
   const requestBody = adaptChatApiRequestBody(buildChatApiRequestBody({

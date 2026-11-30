@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
 
 import {
   appendAssistantContinuationMessage,
@@ -46,11 +47,47 @@ test("disabled or empty assistant continuation does not alter request messages",
   );
 });
 
-test("role-card正文 appends the continuation only after composing its initial request", () => {
+test("Gemini skips only the hidden continuation without changing the saved setting", () => {
+  const messages = [{ role: "assistant", content: "歷史回覆" }, { role: "user", content: "下一步" }];
+  const settings = { enabled: true, content: "續寫開頭" };
+  for (const route of [
+    { provider: "gemini" },
+    { provider: "openrouter", model: "google/gemini-2.5-flash" },
+    { provider: "custom", model: "models/gemini-2.5-flash" }
+  ]) {
+    assert.deepEqual(appendAssistantContinuationMessage(messages, settings, route), messages);
+  }
+  assert.deepEqual(settings, { enabled: true, content: "續寫開頭" });
+  assert.equal(appendAssistantContinuationMessage(messages, settings, { provider: "zhipu", model: "glm-5.3" }).at(-1).content, "續寫開頭");
+});
+
+test("正文 uses its current provider and model to decide whether to append the continuation", () => {
   const source = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
   const builder = source.match(
     /function buildSimpleCompressedReasonerMessages[\s\S]*?\n\}\n\nfunction buildModularPromptPreview/u
   )?.[0] || "";
 
-  assert.match(builder, /appendAssistantContinuationMessage\([\s\S]*currentState\.assistantContinuation/u);
+  let provider = "deepseek";
+  let model = "deepseek-v4-pro";
+  const messages = [{ role: "system", content: "規則" }, { role: "user", content: "請繼續" }];
+  const scope = vm.createContext({
+    appendAssistantContinuationMessage,
+    buildSimpleCompressedReasonerSupportMessage: () => "",
+    buildSimpleCompressedReasonerCompressionMessage: () => "",
+    buildSimpleCompressedReasonerStaticSystemPrompt: () => "規則",
+    buildCacheableDialogueMessages: value => value,
+    getSimpleCompressedContextMessages: () => [],
+    composeReasonerRequestMessages: () => messages,
+    getChatApiProvider: () => provider,
+    getChatApiModel: () => model
+  });
+  vm.runInContext(builder.slice(0, builder.lastIndexOf("\nfunction buildModularPromptPreview")), scope);
+  const state = { assistantContinuation: { enabled: true, content: "續寫開頭" } };
+  assert.equal(scope.buildSimpleCompressedReasonerMessages(state).at(-1).content, "續寫開頭");
+  provider = "gemini";
+  model = "gemini-2.5-flash";
+  assert.deepEqual(scope.buildSimpleCompressedReasonerMessages(state), messages);
+  provider = "openrouter";
+  model = "google/gemini-2.5-flash";
+  assert.deepEqual(scope.buildSimpleCompressedReasonerMessages(state), messages);
 });

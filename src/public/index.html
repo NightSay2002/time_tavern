@@ -240,7 +240,7 @@
     <dialog id="jailbreakContentDialog" class="dialog prompt-viewer-dialog jailbreak-content-dialog">
       <form id="jailbreakContentForm" method="dialog" class="stack">
         <h3>破甲內容</h3>
-        <p class="form-hint">可為每個 API 供應商分別設定，原樣放入正文 system prompt，不會自動加上標題。</p>
+        <p class="form-hint">正文與大模型分別按實際 API 供應商套用這段內容，不會自動加上標題。</p>
         <label>
           API 供應商
           <select id="jailbreakContentProvider"></select>
@@ -266,7 +266,7 @@
     <dialog id="assistantContinuationDialog" class="dialog prompt-viewer-dialog assistant-continuation-dialog">
       <form id="assistantContinuationForm" method="dialog" class="stack">
         <h3>assistant續寫</h3>
-        <p class="form-hint">啟用後，內容會作為正文請求最後一則隱藏的 assistant 訊息；聊天只顯示模型接著生成的內容。</p>
+        <p class="form-hint">正文與大模型可附上這則隱藏的 assistant 訊息；使用 Gemini 時自動略過，不會清除設定。</p>
         <label class="checkbox-label">
           <input id="assistantContinuationEnabled" type="checkbox" />
           啟用assistant續寫

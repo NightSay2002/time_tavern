@@ -73,6 +73,7 @@ test("fresh startup and global settings import preserve author word rules and pr
     reasonerHistory: { mainRules: "主要規則正文", contextRules: "輸出規則正文" }
   });
   assert.ok(preview.reasonerHistorySystemPrompt.endsWith("測試 DeepSeek 破甲內容"));
+  assert.ok(preview.contextCompressionPrompt.endsWith("測試 DeepSeek 破甲內容"));
   assert.doesNotMatch(preview.reasonerHistorySystemPrompt, /測試 Gemini 破甲內容/u);
   assert.doesNotMatch(preview.reasonerHistorySystemPrompt, /【主要規則】|【多角色卡列表】|^#1$|【輸出規則】|【處理要求】/mu);
   const legacy = { ...exported };

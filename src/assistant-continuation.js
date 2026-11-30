@@ -16,8 +16,12 @@ export function validateAssistantContinuation(value = {}) {
   return normalized;
 }
 
-export function appendAssistantContinuationMessage(messages = [], value = {}) {
+export function appendAssistantContinuationMessage(messages = [], value = {}, { provider = "", model = "" } = {}) {
   const result = Array.isArray(messages) ? [...messages] : [];
+  if (String(provider).trim().toLowerCase() === "gemini" ||
+      /^(?:(?:google|models)\/)?gemini-[a-z0-9]/iu.test(String(model).trim())) {
+    return result;
+  }
   const continuation = normalizeAssistantContinuation(value);
   if (continuation.enabled && continuation.content) {
     result.push({ role: "assistant", content: continuation.content });

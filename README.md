@@ -10,7 +10,7 @@
 - **角色與劇情**：角色卡、助手、多開場、世界書與時間推進；支援自訂 Prompt、assistant 續寫與改詞。
 - **多頻道**：可新增本地頻道，Discord 頻道與 QQ 私聊也各自保存進度。
 - **NovelAI**：圖片生成、參考圖、歷史與收藏。
-- **API**：支援 DeepSeek、OpenAI、Gemini、智譜 GLM、OpenRouter 和自訂端點，大模型可使用獨立 API。
+- **API**：支援 DeepSeek、OpenAI、Gemini、智譜 GLM、OpenRouter 和自訂端點。大模型可用獨立 API，亦套用破甲內容、改詞與 assistant 續寫；Gemini 自動略過續寫。
 
 ## 快速啟動
 

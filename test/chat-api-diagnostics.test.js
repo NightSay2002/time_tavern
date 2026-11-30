@@ -4,6 +4,8 @@ import test from "node:test";
 import vm from "node:vm";
 import { fetchChatApiWithRetry } from "../src/chat-api-request.js";
 import { fetchGeminiNative } from "../src/gemini-native.js";
+import { composeReasonerSystemPrompt } from "../src/jailbreak-content.js";
+import { appendAssistantContinuationMessage } from "../src/assistant-continuation.js";
 import { normalizeWordReplacements, prepareWordReplacementMessages, restoreReplacedWords, createWordRestorer } from "../src/word-replacements.js";
 
 const source = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
@@ -11,6 +13,7 @@ const source = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf
 function createScope(responses) {
   const logs = [];
   const scope = vm.createContext({
+    composeReasonerSystemPrompt, appendAssistantContinuationMessage,
     normalizeWordReplacements, prepareWordReplacementMessages, restoreReplacedWords, createWordRestorer,
     useSpecialistModelApi: () => false,
     process: { env: {} }, state: {}, AbortController, CHAT_API_LENGTH_RETRY_LIMIT: 1,
@@ -31,6 +34,8 @@ function createScope(responses) {
     appendAiLogToState: x => logs.push(x), appendAiLog: x => logs.push(x),
     readChatApiStreamBody: async response => response.streamed
   });
+  const compressionPurpose = source.indexOf("function isContextCompressionPurpose(");
+  vm.runInContext(source.slice(compressionPurpose, source.indexOf("\n}\n", compressionPurpose) + 2), scope);
   for (const name of ["callChatApiCompletionRaw", "callChatApiCompletionStreamRaw"]) {
     const start = source.indexOf(`async function ${name}(`);
     vm.runInContext(source.slice(start, source.indexOf("\n}\n", start) + 2), scope);
@@ -176,6 +181,86 @@ test("all model purposes use the independent provider and key without affecting 
   specialist.apiKey = "";
   await assert.rejects(scope.callChatApiCompletionRaw({ purpose: "context_compression", messages: [] }), /大模型 API 未設定 Key/u);
   assert.equal(requests.length, 4);
+});
+
+test("model requests apply the actual provider's Prompt, continuation, and word replacements together", async () => {
+  const { scope, logs } = createScope([]);
+  const wordReplacements = { enabled: true, entries: [{ from: "碼頭", to: "港口" }] };
+  const jailbreakContent = { providers: {
+    deepseek: { position: "head", content: "正文供應商：碼頭" },
+    zhipu: { position: "tail", content: "大模型供應商：碼頭" }
+  } };
+  Object.assign(scope.state, {
+    wordReplacements, jailbreakContent, assistantContinuation: { enabled: true, content: "碼頭續寫" }
+  });
+  let specialistEnabled = false;
+  scope.useSpecialistModelApi = () => specialistEnabled;
+  scope.resolveModelApiConfig = () => ({
+    provider: "zhipu", apiKey: "test-key", model: "test-glm",
+    completionsUrl: "https://model.test/chat/completions", temperature: 0.3
+  });
+  const requests = [];
+  let retryOnce = false;
+  scope.fetchChatApiWithRetry = async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    const content = retryOnce ? "" : "港口結果";
+    retryOnce = false;
+    return { ok: true, json: async () => ({ choices: [{ message: { content }, finish_reason: "stop" }] }) };
+  };
+  for (const [purpose, firstRole, specialist, snapshot] of [
+    ["context_compression", "user", false, null],
+    ["context_compression:custom", "user", true, null],
+    ["context_compression:custom:image_prompt", "system", true, {
+      jailbreakContent, wordReplacements, assistantContinuation: { enabled: true, content: "繪圖碼頭續寫" }
+    }]
+  ]) {
+    specialistEnabled = specialist;
+    retryOnce = Boolean(snapshot);
+    const initialRequestCount = requests.length;
+    const messages = [{ role: firstRole, content: "原有規則" }, { role: "user", content: "碼頭上下文" }];
+    const result = await scope.callChatApiCompletionRaw({ purpose, messages, aiLogTargetState: snapshot });
+    assert.equal(result.content, "碼頭結果");
+    assert.equal(messages.length, 2);
+    assert.equal(messages[0].content, "原有規則");
+    const attempts = requests.slice(initialRequestCount);
+    assert.equal(attempts.length, snapshot ? 2 : 1);
+    for (const { provider, messages: sent } of attempts) {
+      assert.equal(provider, specialist ? "zhipu" : "deepseek");
+      assert.deepEqual(sent.map(message => message.role), [firstRole, "user", "assistant"]);
+      assert.equal(sent[0].content, specialist ? "原有規則\n大模型供應商：港口" : "正文供應商：港口\n原有規則");
+      assert.match(sent[1].content, /^港口上下文/u);
+      assert.match(sent[1].content, /碼頭改為港口/u);
+      assert.equal(sent[2].content, snapshot ? "繪圖港口續寫" : "港口續寫");
+    }
+    assert.deepEqual(logs.at(-1).requestMessages, attempts.at(-1).messages);
+  }
+});
+
+test("Gemini大模型 skips continuation but keeps the other prompt settings", async () => {
+  const { scope } = createScope([]);
+  Object.assign(scope.state, {
+    jailbreakContent: { providers: { gemini: { position: "tail", content: "Gemini 碼頭" } } },
+    assistantContinuation: { enabled: true, content: "續寫開頭" },
+    wordReplacements: { enabled: true, entries: [{ from: "碼頭", to: "港口" }] }
+  });
+  scope.useSpecialistModelApi = () => true;
+  scope.resolveModelApiConfig = () => ({
+    provider: "gemini", apiKey: "test-key", model: "gemini-2.5-flash", completionsUrl: "https://model.test"
+  });
+  let request;
+  scope.fetchChatApiWithRetry = async (_url, options) => {
+    request = JSON.parse(options.body);
+    return { ok: true, json: async () => ({ choices: [{ message: { content: "港口" }, finish_reason: "stop" }] }) };
+  };
+  const result = await scope.callChatApiCompletionRaw({
+    purpose: "context_compression",
+    messages: [{ role: "user", content: "原有規則" }, { role: "user", content: "上下文" }]
+  });
+  assert.equal(request.messages.length, 2);
+  assert.equal(request.messages[0].content, "原有規則\nGemini 港口");
+  assert.match(request.messages[1].content, /碼頭改為港口/u);
+  assert.equal(result.content, "碼頭");
+  assert.equal(scope.state.assistantContinuation.enabled, true);
 });
 
 test("network retry callback only reports retries that will be attempted", async () => {

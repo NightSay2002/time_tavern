@@ -412,6 +412,7 @@ test("all three real request paths send the selected inference route", async () 
   const scope = vm.createContext({
     normalizeWordReplacements, prepareWordReplacementMessages, restoreReplacedWords, createWordRestorer,
     useSpecialistModelApi: () => false,
+    isContextCompressionPurpose: () => false,
     process: { env: {} }, state: {},
     buildChatApiRequestBody, adaptChatApiRequestBody, buildChatApiRequestHeaders, isDeploymentChatCompletionsUrl, clearTimeout,
     normalizeChatApiRetryCount,
