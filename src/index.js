@@ -168,6 +168,8 @@ const APP_DEFAULTS_FILE = path.join(DATA_DIR, "app-defaults.json");
 const STATE_FILE = path.join(DATA_DIR, "app-state.json");
 const CARD_STATE_FILE = path.join(DATA_DIR, "cardstate.json");
 const AI_LOGS_FILE = path.join(DATA_DIR, "ai-logs.json");
+const OPERATION_LOG_FILE = path.join(DATA_DIR, "operation-logs.jsonl");
+const OPERATION_LOG_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
 const SAVED_SESSIONS_DIR = path.join(DATA_DIR, "saved-sessions");
 const CONVERSATION_CONTEXTS_DIR = path.join(DATA_DIR, "conversation-contexts");
 const CURRENT_CONVERSATION_IMAGES_DIR = path.join(DATA_DIR, "conversation-images");
@@ -389,6 +391,39 @@ function writeJsonFile(filePath, payload) {
   } finally {
     if (fs.existsSync(temporaryFile)) {
       fs.unlinkSync(temporaryFile);
+    }
+  }
+}
+
+function recordOperation(action, details = {}) {
+  try {
+    fs.appendFileSync(OPERATION_LOG_FILE, `${JSON.stringify({ at: nowIso(), action, ...details })}\n`, {
+      encoding: "utf8",
+      mode: 0o600
+    });
+  } catch (error) {
+    console.warn("操作紀錄寫入失敗：", error.code || error.name);
+  }
+}
+
+function pruneOperationLog() {
+  try {
+    const contents = fs.readFileSync(OPERATION_LOG_FILE, "utf8");
+    const cutoff = Date.now() - OPERATION_LOG_RETENTION_MS;
+    const retained = contents.split("\n").filter((line) => {
+      try {
+        return Date.parse(JSON.parse(line)?.at) >= cutoff;
+      } catch {
+        return false;
+      }
+    });
+    const next = retained.length ? `${retained.join("\n")}\n` : "";
+    if (next !== contents) {
+      fs.writeFileSync(OPERATION_LOG_FILE, next, { encoding: "utf8", mode: 0o600 });
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      console.warn("操作紀錄清理失敗：", error.code || error.name);
     }
   }
 }
@@ -653,10 +688,11 @@ function readEnvFileContentForEditor() {
   return buildEnvContentFromDefaultEnvironment(loadAppDefaultEnvironmentValues());
 }
 
-function saveEnvFileContent(content = "") {
+function saveEnvFileContent(content = "", source = "web") {
   const previousEnv = parseEnvContent(readEnvFileContent());
   const nextContent = safeText(content);
   const nextEnv = parseEnvContent(nextContent);
+  const previousApiSettings = getOperationApiSettings();
   fs.writeFileSync(ENV_FILE, nextContent.endsWith("\n") ? nextContent : `${nextContent}\n`, "utf8");
   syncEnvironmentBackup({ envFile: ENV_FILE, dataDir: DATA_DIR });
 
@@ -669,6 +705,14 @@ function saveEnvFileContent(content = "") {
     process.env[key] = value;
   });
 
+  recordOperation("environment.save", {
+    source,
+    changedApiFields: [...new Set([...Object.keys(previousEnv), ...Object.keys(nextEnv)])]
+      .filter((key) => /^(?:CHAT_API|CHAT_MODEL_API|CONVERSATION_API|API_PROXY)_[A-Z0-9_]+$/u.test(key) &&
+        previousEnv[key] !== nextEnv[key]).sort(),
+    before: previousApiSettings,
+    after: getOperationApiSettings()
+  });
   return nextContent;
 }
 
@@ -2063,9 +2107,10 @@ function normalizeGlobalSettingsImport(input = {}) {
   return source;
 }
 
-function applyGlobalSettingsImport(currentState, input = {}) {
+function applyGlobalSettingsImport(currentState, input = {}, action = "global_settings.import") {
   appDefaultEnvironmentValuesCache = null;
   const imported = normalizeGlobalSettingsImport(input);
+  const previousSchedules = getCompressionOperationSchedules(currentState.modularPromptConfigs);
   const importedWordReplacements = Object.hasOwn(imported, "wordReplacements")
     ? validateWordReplacements(imported.wordReplacements)
     : null;
@@ -2103,7 +2148,9 @@ function applyGlobalSettingsImport(currentState, input = {}) {
   currentState.conversationSettings = normalizeConversationSettings(imported.conversationSettings);
   currentState.contextCompression = normalizeContextCompressionState(imported.contextCompression);
   currentState.timeTracking = normalizeTimeTrackingState(imported.timeTracking);
-  currentState.modularPromptConfigs = normalizeModularPromptConfigs(imported.modularPromptConfigs);
+  if (Object.hasOwn(imported, "modularPromptConfigs")) {
+    currentState.modularPromptConfigs = normalizeModularPromptConfigs(imported.modularPromptConfigs);
+  }
   currentState.aiSessionStarted = false;
   currentState.pendingOpeningBroadcast = false;
   currentState.selectedOpeningDialogueId = "";
@@ -2117,7 +2164,7 @@ function applyGlobalSettingsImport(currentState, input = {}) {
   delete currentState.conversationMode;
 
   const environment = normalizeDefaultEnvironment(imported.environment);
-  saveEnvFileContent(buildImportedEnvironmentContent(environment.values, readEnvFileContent()));
+  saveEnvFileContent(buildImportedEnvironmentContent(environment.values, readEnvFileContent()), action);
   appDefaultEnvironmentValuesCache = environment.values;
   applyDefaultEnvToProcess();
 
@@ -2130,6 +2177,11 @@ function applyGlobalSettingsImport(currentState, input = {}) {
     getContextCompressionPrompt();
   const modularPromptConfigs = getModularPromptConfigsPayload();
   saveState(currentState);
+  recordOperation(action, {
+    includesPromptConfigs: Object.hasOwn(imported, "modularPromptConfigs"),
+    before: previousSchedules,
+    after: getCompressionOperationSchedules(modularPromptConfigs)
+  });
 
   return {
     roleCardCount: currentState.roleCards.length,
@@ -6117,6 +6169,28 @@ function getModularPromptConfig(mode = "single") {
   return getModularPromptConfigStore()[normalizedMode] || getModularPromptConfigStore().single;
 }
 
+function getCompressionOperationSchedule(config) {
+  if (!config) {
+    return null;
+  }
+  const standard = config.compressionProfiles?.find((profile) => profile.id === STANDARD_COMPRESSION_PROFILE_ID);
+  return {
+    contextRounds: config.dialogueContextRounds,
+    standardActions: (standard?.triggerActions || []).map((action) => ({
+      enabled: action.enabled,
+      roundLimit: action.triggers.roundLimit,
+      everyTurn: action.triggers.everyTurn,
+      turns: action.triggers.turns
+    }))
+  };
+}
+
+function getCompressionOperationSchedules(configs) {
+  return Object.fromEntries(Object.entries(configs || {}).map(([mode, config]) => [
+    mode, getCompressionOperationSchedule(config)
+  ]));
+}
+
 function persistModularPromptConfigs(configs = getModularPromptConfigStore()) {
   const normalizedConfigs = normalizeModularPromptConfigs(configs);
   state.modularPromptConfigs = cloneData(normalizedConfigs, {});
@@ -6149,11 +6223,17 @@ function syncPromptImageActionsWithNovelAiToken(enabled) {
 function saveModularPromptConfig(mode = "single", config = {}) {
   const normalizedMode = normalizeRoleCardMode(mode);
   const normalized = normalizeModularPromptConfig(config, normalizedMode);
+  const previous = getModularPromptConfigStore()[normalizedMode];
   modularPromptConfigStore = {
     ...getModularPromptConfigStore(),
     [normalizedMode]: normalized
   };
   persistModularPromptConfigs(modularPromptConfigStore);
+  recordOperation("prompt.save", {
+    mode: normalizedMode,
+    before: getCompressionOperationSchedule(previous),
+    after: getCompressionOperationSchedule(normalized)
+  });
   return normalized;
 }
 
@@ -6167,8 +6247,10 @@ function deleteModularPromptConfig(mode = "single") {
   }
 
   const store = getModularPromptConfigStore();
+  const previous = store[normalizedMode];
   delete store[normalizedMode];
   modularPromptConfigStore = persistModularPromptConfigs(store);
+  recordOperation("prompt.delete", { mode: normalizedMode, before: getCompressionOperationSchedule(previous) });
   return { ok: true, mode: normalizedMode };
 }
 
@@ -6679,6 +6761,36 @@ function isNearTimeTrackingConnector(text = "", range = null, config = DEFAULT_T
     );
 }
 
+function findTimeTrackingSceneRanges(text, config) {
+  const normalizeWords = (words) => words.map(normalizeTimeMatchText)
+    .filter(Boolean).sort((a, b) => b.length - a.length);
+  const nextDayWords = normalizeWords(config.nextDayWords);
+  const periodWords = normalizeWords([...config.morningWords, ...config.noonWords, ...config.eveningWords]);
+  const endsHeading = (tail) => /^[\t *_]*(?:[,、:。!?\n]|$)/u.test(tail);
+  const ranges = [];
+  for (const boundary of text.matchAll(/(?:^|[。!?\n])[\t *_#]*/gu)) {
+    const start = boundary.index + boundary[0].length;
+    const heading = text.slice(start);
+    const nextDay = nextDayWords.find((word) => heading.startsWith(word));
+    const dayPrefix = nextDay || /^(?:当天|当)/u.exec(heading)?.[0] || "";
+    const afterDay = heading.slice(dayPrefix.length);
+    const separator = /^[\t ,、:—–-]*/u.exec(afterDay)[0];
+    const weekday = /^(?:星期|周|週)[一二三四五六日天][\t ]*/u.exec(afterDay.slice(separator.length))?.[0] || "";
+    const periodOffset = dayPrefix.length + separator.length + weekday.length;
+    const period = periodWords.find((word) => heading.startsWith(word, periodOffset));
+    const afterPeriod = period ? heading.slice(periodOffset + period.length) : "";
+    const clock = period && /^[\t ]*(?:\d{1,2}|[一二两三四五六七八九十]+)[\t ]*(?:点|时|:\d{2})/u.test(afterPeriod);
+    const hasPeriodHeading = period && (clock || weekday || dayPrefix === "当天" || (nextDay && endsHeading(afterPeriod)));
+    if (nextDay && (hasPeriodHeading || endsHeading(afterDay))) {
+      ranges.push({ start, end: start + nextDay.length });
+    }
+    if (hasPeriodHeading) {
+      ranges.push({ start: start + periodOffset, end: start + periodOffset + period.length });
+    }
+  }
+  return ranges;
+}
+
 function shouldApplyTimeTrackingRange(text = "", range = null, config = DEFAULT_TIME_TRACKING_CONFIG, options = {}) {
   if (!range || isTimeTrackingRangeBlockedByNoChange(text, range, config)) {
     return false;
@@ -6686,7 +6798,8 @@ function shouldApplyTimeTrackingRange(text = "", range = null, config = DEFAULT_
   if (options.allowBareTimeExpressions) {
     return true;
   }
-  return isNearTimeTrackingConnector(text, range, config);
+  return options.sceneRanges?.some(({ start, end }) => start === range.start && end === range.end) ||
+    isNearTimeTrackingConnector(text, range, config);
 }
 
 function parseChineseSmallNumber(value = "") {
@@ -7197,7 +7310,10 @@ function updateTimeTrackingFromText(currentState, text = "", options = {}) {
   }
   const config = normalizeTimeTrackingConfig(timeTracking.config);
   const matchOptions = {
-    allowBareTimeExpressions: Boolean(options.allowBareTimeExpressions)
+    allowBareTimeExpressions: Boolean(options.allowBareTimeExpressions),
+    sceneRanges: options.allowBareTimeExpressions
+      ? []
+      : findTimeTrackingSceneRanges(normalizeTimeMatchText(content), config)
   };
   let dayChangedByText = false;
 
@@ -9722,6 +9838,14 @@ function useSpecialistModelApi(purpose = "", envSource = process.env) {
   return isContextCompressionPurpose(purpose) && envObjectFirstText(envSource, ["CHAT_MODEL_API_MODE"], "main") === "specialist";
 }
 
+function getOperationApiSettings() {
+  return {
+    chatProvider: getChatApiProvider(),
+    modelProvider: normalizeChatApiProvider(envObjectFirstText(process.env, ["CHAT_MODEL_API_PROVIDER"])),
+    modelApiMode: useSpecialistModelApi("context_compression") ? "specialist" : "main"
+  };
+}
+
 function isContextCompressionPurpose(purpose = "") {
   return safeText(purpose).startsWith("context_compression");
 }
@@ -10007,6 +10131,17 @@ function getCurrentConversationContextId() {
   return normalizeConversationContextId(activeConversationExecutionContextId) ||
     normalizeConversationContextId(state?.selectedConversationContextId) ||
     LOCAL_CONVERSATION_CONTEXT_ID;
+}
+
+function recordConversationStart(platform) {
+  const assistant = Boolean(state.activeAssistantMode);
+  recordOperation("conversation.start", {
+    platform,
+    contextId: getCurrentConversationContextId(),
+    target: assistant ? "assistant" : "role_card",
+    mode: assistant ? null : normalizeRoleCardMode(getActiveRoleCard(state)?.mode),
+    compressedThroughTurn: state.contextCompression.compressedThroughTurnNumber
+  });
 }
 
 function requestStopActiveGeneration(contextId = "") {
@@ -12799,6 +12934,7 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/restart" && method === "POST") {
       const started = scheduleServerRestart();
+      if (started) recordOperation("server.restart");
       sendJson(res, 202, {
         ok: true,
         message: started ? "正在重啟伺服器，請稍候刷新頁面。" : "重啟已在進行中，請稍候刷新頁面。"
@@ -13303,7 +13439,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const payload = await withStateLock(() => ({
-        defaults: applyGlobalSettingsImport(state, bundledDefaults),
+        defaults: applyGlobalSettingsImport(state, bundledDefaults, "author_defaults.apply"),
         state: statePayload(state)
       }));
       sendJson(res, 200, payload);
@@ -13324,6 +13460,7 @@ const server = http.createServer(async (req, res) => {
         const assistant = startAssistantCard(state, CHARACTER_CARD_CREATION_ASSISTANT_MODE);
         const openingMessage = appendAssistantOpeningMessage(state, assistant, { platform: "web" });
         saveState(state);
+        recordConversationStart("web");
         return { openingMessage, state: statePayload(state), status: 200 };
       });
 
@@ -13412,6 +13549,7 @@ const server = http.createServer(async (req, res) => {
         const assistant = startAssistantCard(state, assistantStartMatch[1]);
         const openingMessage = appendAssistantOpeningMessage(state, assistant, { platform: "web" });
         saveState(state);
+        recordConversationStart("web");
         return { openingMessage, state: statePayload(state), status: 200 };
       });
       if (result.error) {
@@ -13662,6 +13800,7 @@ const server = http.createServer(async (req, res) => {
         }
 
         saveState(state);
+        recordConversationStart("web");
         return { openingMessage, state: statePayload(state), status: 200 };
       });
 
@@ -14589,6 +14728,7 @@ async function startSessionFromDiscord(
         discordUserName: userInfo.userName
       });
       saveState(state);
+      recordConversationStart("discord");
       return {
         ok: true,
         openingDialogue: openingMessage?.content || `${getActiveAssistantName(state)} 已啟用，請直接輸入你的需求。`,
@@ -14618,6 +14758,7 @@ async function startSessionFromDiscord(
     );
 
     saveState(state);
+    recordConversationStart("discord");
     return {
       ok: true,
       openingDialogue,
@@ -15112,6 +15253,7 @@ function startQqSessionLocked({
       qqUserName: userName
     });
     saveState(state);
+    recordConversationStart("qq");
     return {
       ok: true,
       openingDialogue: openingMessage?.content || "",
@@ -15137,6 +15279,7 @@ function startQqSessionLocked({
     }));
   }
   saveState(state);
+  recordConversationStart("qq");
   return { ok: true, openingDialogue, targetName: card.name };
 }
 
@@ -16288,6 +16431,12 @@ function setupDiscordBot() {
 }
 
 server.listen(PORT, () => {
+  pruneOperationLog();
+  setInterval(pruneOperationLog, 60 * 60 * 1000).unref();
+  recordOperation("server.start", {
+    api: getOperationApiSettings(),
+    compression: getCompressionOperationSchedules(getModularPromptConfigStore())
+  });
   const localUrl = `http://localhost:${PORT}`;
   const networkUrls = getLocalNetworkUrls(PORT);
   const lines = [

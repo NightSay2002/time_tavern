@@ -320,7 +320,6 @@ let chatCommandMenuShowAll = false;
 let activeChatCommandForm = null;
 let focusedChatCommandField = "";
 let editingUserMessageId = "";
-let modularPromptRenderFrame = 0;
 let modularPromptScrollLockState = null;
 const MOBILE_LAYOUT_QUERY = "(max-width: 980px)";
 const CHARACTER_CARD_CREATION_ASSISTANT_MODE = "CharacterCardCreationAssistant";
@@ -7540,21 +7539,6 @@ function renderModularPromptEditor(mode = "") {
   clearModularPromptPreview();
 }
 
-function scheduleModularPromptEditorRender(mode = "") {
-  const render = () => {
-    modularPromptRenderFrame = 0;
-    renderModularPromptEditor(mode);
-  };
-  if (typeof window.requestAnimationFrame !== "function") {
-    render();
-    return;
-  }
-  if (modularPromptRenderFrame) {
-    window.cancelAnimationFrame(modularPromptRenderFrame);
-  }
-  modularPromptRenderFrame = window.requestAnimationFrame(render);
-}
-
 function collectCompressionModelsFromEditor(options = {}) {
   if (!el.modularCompressionModelList) {
     return [];
@@ -8534,7 +8518,8 @@ async function refresh(state = null) {
 
   fillProfile(state);
   renderConversationModelSettings(state);
-  renderAllPromptModeSelects(getActivePromptMode(state));
+  // Keep the mode selector paired with the draft currently displayed in the editor.
+  renderAllPromptModeSelects(el.modularPromptDialog?.open ? "" : getActivePromptMode(state));
   renderRoleCards(state);
   renderSessionPicker(state);
   renderConversationContextPicker(state);
@@ -10532,7 +10517,7 @@ function bindEvents() {
 
   if (el.modularPromptModeSelect) {
     el.modularPromptModeSelect.addEventListener("change", () => {
-      scheduleModularPromptEditorRender(el.modularPromptModeSelect.value);
+      renderModularPromptEditor(el.modularPromptModeSelect.value);
     });
   }
 

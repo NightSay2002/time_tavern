@@ -20,6 +20,15 @@ test("fresh startup and global settings import preserve author word rules and pr
   });
   fs.copyFileSync(path.join(root, "package.json"), path.join(directory, "package.json"));
   fs.symlinkSync(path.join(root, "node_modules"), path.join(directory, "node_modules"), "dir");
+  fs.mkdirSync(path.join(directory, "data"));
+  const operationsFile = path.join(directory, "data", "operation-logs.jsonl");
+  const hoursAgo = (hours) => new Date(Date.now() - hours * 3600000).toISOString();
+  fs.writeFileSync(operationsFile, [
+    JSON.stringify({ at: hoursAgo(73), action: "expired" }),
+    JSON.stringify({ at: hoursAgo(71), action: "retained" }),
+    "invalid line",
+    ""
+  ].join("\n"));
   const listener = net.createServer();
   await new Promise((resolve, reject) => { listener.once("error", reject); listener.listen(0, "127.0.0.1", resolve); });
   const port = listener.address().port;
@@ -79,9 +88,25 @@ test("fresh startup and global settings import preserve author word rules and pr
   const legacy = { ...exported };
   delete legacy.wordReplacements;
   delete legacy.assistantContinuation;
+  delete legacy.modularPromptConfigs;
+  const scheduleByMode = { single: [20], multi: [20], no_role: [20], no_role_import: [0] };
+  for (const [mode, turns] of Object.entries(scheduleByMode)) {
+    const config = structuredClone(exported.modularPromptConfigs[mode]);
+    config.compressionProfiles.find((profile) => profile.id === "standard").triggerActions[0].triggers.turns = turns;
+    await send(`/api/modular-prompts/${mode}`, "PUT", { config });
+  }
+  const exportPromptConfigs = async () => (await get("/api/defaults/export")).defaults.modularPromptConfigs;
+  const readSchedules = async () => Object.fromEntries(
+    Object.entries(await exportPromptConfigs()).map(([mode, config]) => [
+      mode, config.compressionProfiles.find((profile) => profile.id === "standard").triggerActions[0].triggers.turns
+    ])
+  );
+  const savedSchedules = await readSchedules();
+  for (const [mode, turns] of Object.entries(scheduleByMode)) assert.deepEqual(savedSchedules[mode], turns);
   await send("/api/defaults/import", "POST", { defaults: legacy });
   assert.deepEqual((await get("/api/word-replacements")).wordReplacements, changed);
   assert.deepEqual((await get("/api/assistant-continuation")).assistantContinuation, changedContinuation);
+  assert.deepEqual(await readSchedules(), savedSchedules);
   await send("/api/defaults/author", "POST", {});
   assert.deepEqual((await get("/api/word-replacements")).wordReplacements, defaults.wordReplacements);
   assert.deepEqual((await get("/api/jailbreak-content")).jailbreakContent, defaults.jailbreakContent);
@@ -120,9 +145,17 @@ test("fresh startup and global settings import preserve author word rules and pr
   };
   const envValues = {
     ...retiredSettings, CHAT_IMAGE_ATTACHMENT_MAX_COUNT: "2",
-    CHAT_MODEL_API_MODE: "specialist", CHAT_MODEL_API_PROVIDER: "custom", CHAT_MODEL_API_KEY: "isolated-model-key"
+    CHAT_MODEL_API_MODE: "specialist", CHAT_MODEL_API_PROVIDER: "custom", CHAT_MODEL_API_KEY: "isolated-model-key",
+    CHAT_API_PROVIDER: "gemini", CHAT_API_KEY: "isolated-chat-key",
+    CHAT_MODEL_API_BASE_URL: "https://example.test/isolated-private-url"
   };
   await send("/api/env", "PUT", { content: Object.entries(envValues).map(([k, v]) => `${k}=${v}\n`).join("") });
+  const assistant = (await send("/api/assistant-cards", "POST", {
+    name: "isolated-assistant-name",
+    prompt: "isolated-assistant-prompt",
+    openingDialogue: "isolated-opening-text"
+  })).assistantCard;
+  await send(`/api/assistant-cards/${assistant.id}/start`, "POST", {});
   const exportAfterSettings = (await get("/api/defaults/export")).defaults;
   assert.equal(JSON.stringify(exportAfterSettings).includes("isolated-model-key"), false);
   assert.equal(exportAfterSettings.environment.values.CHAT_MODEL_API_KEY, undefined);
@@ -135,4 +168,24 @@ test("fresh startup and global settings import preserve author word rules and pr
   assert.doesNotMatch(importedEnv, /^(?:CHAT_IMAGE_INPUT_MODE|CHAT_IMAGE_API_\w+|API_PRICING_OVERRIDES)=/mu);
   assert.match(importedEnv, /^CHAT_IMAGE_ATTACHMENT_MAX_COUNT=2$/mu);
   assert.match(importedEnv, /^CHAT_MODEL_API_KEY=isolated-model-key$/mu);
+
+  const log = fs.readFileSync(operationsFile, "utf8");
+  assert.doesNotMatch(log, /isolated-|invalid line/u);
+  const entries = log.trim().split("\n").map((line) => JSON.parse(line));
+  assert.ok(entries.some((entry) => entry.action === "retained"));
+  assert.ok(!entries.some((entry) => entry.action === "expired"));
+  assert.ok(entries.some((entry) => entry.action === "server.start" && entry.compression.single));
+  const promptSave = entries.find((entry) => entry.action === "prompt.save" && entry.mode === "single");
+  assert.deepEqual(promptSave.before.standardActions[0].turns, defaults.modularPromptConfigs.single.compressionProfiles[0].triggers.turns);
+  assert.deepEqual(promptSave.after.standardActions[0].turns, [20]);
+  const legacyImport = entries.find((entry) => entry.action === "global_settings.import" && !entry.includesPromptConfigs);
+  assert.deepEqual(legacyImport.before, legacyImport.after);
+  assert.ok(entries.some((entry) => entry.action === "author_defaults.apply"));
+  const envSave = entries.find((entry) => entry.action === "environment.save" && entry.source === "web");
+  assert.equal(envSave.after.chatProvider, "gemini");
+  assert.equal(envSave.after.modelProvider, "custom");
+  assert.equal(envSave.after.modelApiMode, "specialist");
+  assert.ok(envSave.changedApiFields.includes("CHAT_MODEL_API_BASE_URL"));
+  assert.ok(entries.some((entry) => entry.action === "conversation.start" &&
+    entry.platform === "web" && entry.target === "assistant" && entry.compressedThroughTurn === 0));
 });

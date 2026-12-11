@@ -3,6 +3,7 @@ import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
+import { hasKeepTimeDirective } from "../src/keep-time.js";
 import {
   buildResetTimeTrackingProgress,
   mergeActiveRoleRuntimeState,
@@ -10,6 +11,7 @@ import {
   resolveForwardDayNumber,
   shouldAdvanceDayForEarlierTimePeriod
 } from "../src/narrative-state.js";
+import { normalizeChineseTextForMatch } from "../src/ui-language.js";
 
 test("earlier time periods always move to the next day", () => {
   assert.equal(shouldAdvanceDayForEarlierTimePeriod("noon", "morning"), true);
@@ -95,6 +97,73 @@ test("relative Chinese day counts remain additive", () => {
 
   assert.equal(increment, 3);
   assert.equal(3 + increment, 6);
+});
+
+function loadTimeTrackingWorkflow() {
+  const scope = vm.createContext({
+    DEFAULT_AUTO_TIME_PERIOD_ROUNDS: 9,
+    TIME_TRACKING_CONNECTOR_PROXIMITY_CHARS: 5,
+    normalizeChineseTextForMatch,
+    resolveForwardDayNumber,
+    shouldAdvanceDayForEarlierTimePeriod,
+    hasKeepTimeDirective,
+    hasActiveAssistantTarget: () => false,
+    cloneData: structuredClone,
+    nowIso: () => "2026-07-25T00:00:00.000Z",
+    safeText: (value) => typeof value === "string" ? value.trim() : ""
+  });
+  const constants = (start, end) => serverSource.slice(serverSource.indexOf(start), serverSource.indexOf(end, serverSource.indexOf(start)));
+  vm.runInContext([
+    constants("const TIME_PERIOD_MORNING", "};"),
+    "};",
+    constants("const DEFAULT_TIME_TRACKING_CONFIG", "\nfunction envText"),
+    functionSource("getCurrentCalendarYear", "loadAppDefaults"),
+    functionSource("normalizeTimeTrackingWordList", "normalizeContextCompressionState"),
+    functionSource("normalizeTimeMatchText", "formatTimeTrackingPromptBlock")
+  ].join("\n"), scope);
+  return scope;
+}
+
+test("assistant scene headings warn at the end of one turn and apply before the next", () => {
+  const scope = loadTimeTrackingWorkflow();
+  vm.runInContext(`
+    const story = { timeTracking: {
+      currentDayNumber: 1, currentPeriod: "evening", currentYear: 2026, currentMonth: 7, currentDate: 25,
+      autoPeriod: { enabled: true, roundsPerPeriod: 9, turnsSinceChange: 7 },
+      config: { nextDayWords: ["隔天"], noChangeWords: ["等到", "的時候", "明天"] }
+    } };
+  `, scope);
+  const endTurn = (content) => {
+    scope.content = content;
+    return vm.runInContext("updateTimeTrackingAfterAssistantTurn(story, content).autoTimeWarning", scope);
+  };
+  const currentTime = () => vm.runInContext("formatTimeTrackingPoint(story.timeTracking)", scope);
+
+  assert.match(endTurn("大家睡著了。\n\n**隔天週日上午十點**，眾人出門。\n「昨天晚上已經準備好了。」"),
+    /AI 對話即將切換時間 第1天晚上2026年7月25日 -> 第2天早上2026年7月26日.*保持時間/u);
+  assert.equal(currentTime(), "第1天晚上2026年7月25日");
+  vm.runInContext('resolvePendingTimeTrackingBeforeUserTurn(story, "繼續")', scope);
+  assert.equal(currentTime(), "第2天早上2026年7月26日");
+
+  assert.match(endTurn("當下午兩點大家吃完午飯後，一起出門。\n\n***\n\n當天傍晚至入夜，大家回到家。"),
+    /AI 對話即將切換時間 第2天早上2026年7月26日 -> 第2天晚上2026年7月26日/u);
+  vm.runInContext('resolvePendingTimeTrackingBeforeUserTurn(story, "{{保持時間}} 繼續")', scope);
+  assert.equal(currentTime(), "第2天早上2026年7月26日");
+
+  assert.match(endTurn("当下午两点，大家出发。"), /-> 第2天中午2026年7月26日/u);
+});
+
+test("assistant scene headings respect no-change words and ignore ordinary dialogue", () => {
+  const scope = loadTimeTrackingWorkflow();
+  const warning = vm.runInContext(`
+    const story = { timeTracking: {
+      currentDayNumber: 1, currentPeriod: "evening", currentYear: 2026, currentMonth: 7, currentDate: 25
+    } };
+    updateTimeTrackingAfterAssistantTurn(story,
+      "她想著隔天早上的計畫。\\n「隔天週日上午十點見。」\\n隔天早上十點的時候再出發吧。"
+    ).autoTimeWarning;
+  `, scope);
+  assert.equal(warning, "");
 });
 
 test("replaying an older turn restores time progress but keeps current time settings", () => {
